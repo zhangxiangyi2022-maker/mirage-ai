@@ -23,9 +23,10 @@ import {
 export default function App() {
   const isStage = new URLSearchParams(window.location.search).get('window') === 'stage';
 
-  const [state, setState] = useState({ settings: { theme: 'dark', enabledAppIds: {} }, themes: [], apps: [], liveWindows: [] });
+  const [state, setState] = useState({ settings: { theme: 'dark', enabledAppIds: {} }, themes: [], apps: [], liveWindows: [], stagePoolSize: 3 });
   const [burstSeq, setBurstSeq] = useState(0);
   const [toast, setToast] = useState('');
+  const [draggingMedia, setDraggingMedia] = useState(false);
 
   const showToast = (msg) => {
     if (!msg) return;
@@ -111,6 +112,30 @@ export default function App() {
     }
   };
 
+  const handleDropMedia = async (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setDraggingMedia(false);
+    const file = e.dataTransfer?.files?.[0];
+    if (!file) return;
+    if (!/\.(mp4|webm|mov|m4v|png|jpg|jpeg|webp|gif)$/i.test(file.name || '')) {
+      showToast('请拖入 MP4 / WebM / GIF / PNG / JPG 壁纸文件');
+      return;
+    }
+    let saved = '';
+    const nativePath = window.mirage?.getDroppedFilePath?.(file) || '';
+    if (nativePath && window.mirage?.importMediaPath) {
+      saved = await window.mirage.importMediaPath(nativePath);
+    } else if (window.mirage?.importDroppedFile) {
+      saved = await window.mirage.importDroppedFile(file);
+    }
+    if (saved) {
+      showToast(`已拖入并切换动态皮肤: ${file.name}`);
+      setBurstSeq((s) => s + 1);
+      refreshState();
+    }
+  };
+
   const handlePickAppExe = async (appId, name) => {
     const p = await window.mirage?.pickAppExe?.(appId);
     if (p) {
@@ -123,8 +148,16 @@ export default function App() {
 
   return (
     <div
+      onDragOver={(e) => {
+        e.preventDefault();
+        if (!draggingMedia) setDraggingMedia(true);
+      }}
+      onDragLeave={(e) => {
+        if (e.currentTarget === e.target) setDraggingMedia(false);
+      }}
+      onDrop={handleDropMedia}
       style={{ background: 'var(--bg-canvas)', color: 'var(--fg-primary)' }}
-      className="w-full h-full flex flex-col overflow-hidden"
+      className="relative w-full h-full flex flex-col overflow-hidden"
     >
       {/* Top Frameless Header */}
       <header
@@ -138,7 +171,7 @@ export default function App() {
             style={{ background: 'var(--bg-pill)', color: 'var(--fg-secondary)' }}
             className="px-2 py-0.5 rounded-full text-[10px] font-mono font-semibold"
           >
-            v2.0 Electron · 零 PowerShell
+            v2.0 Electron · 零 PowerShell · {state.stagePoolSize || 3}窗并行舞台
           </span>
           <span
             style={{ background: `${activeTheme.accentHex}22`, color: activeTheme.accentHex }}
@@ -406,7 +439,7 @@ export default function App() {
             <div>
               <span className="text-xs font-bold">主题工坊 & Steam Wallpaper Engine 创意工坊自动同步（共 {themes.length} 套）</span>
               <p style={{ color: 'var(--fg-muted)' }} className="text-[11px] mt-0.5">
-                内置 4 套免版权流光星渊主题，并自动扫描 Steam Wallpaper Engine (431960) 订阅动态壁纸。
+                内置 4 套免版权流光星渊主题，自动扫描 Steam Wallpaper Engine (431960) 并提取主色调，也支持将任意视频/图片直接拖入窗口即刻换肤。
               </p>
             </div>
             <button
@@ -415,7 +448,7 @@ export default function App() {
               className="px-3 py-1.5 rounded-xl border text-xs font-semibold flex items-center gap-1.5 hover:opacity-85 cursor-pointer"
             >
               <FolderOpen className="w-3.5 h-3.5 text-blue-500" />
-              导入本地 MP4 / WebM / GIF
+              导入或拖入 MP4 / WebM / GIF
             </button>
           </div>
 
@@ -458,6 +491,17 @@ export default function App() {
           </div>
         </div>
       </div>
+
+      {draggingMedia && (
+        <div
+          onDragLeave={() => setDraggingMedia(false)}
+          className="absolute inset-3 z-40 rounded-2xl border-2 border-dashed border-cyan-400 bg-slate-950/80 backdrop-blur-md flex flex-col items-center justify-center gap-2 text-white pointer-events-none"
+        >
+          <Film className="w-9 h-9 text-cyan-400 animate-bounce" />
+          <div className="text-sm font-extrabold">松开鼠标 · 一秒切换为全局 AI 动态壁纸皮肤</div>
+          <div className="text-xs text-white/70">支持 .mp4 / .webm / .mov / .gif / .png / .jpg / .webp 并自动提取流光主色</div>
+        </div>
+      )}
 
       {toast && (
         <div className="fixed bottom-5 right-5 z-50 px-4 py-2 rounded-xl bg-zinc-900 text-white text-xs font-medium shadow-xl border border-white/15">

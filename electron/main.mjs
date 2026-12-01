@@ -28,9 +28,11 @@ function resolveIconPath(preferIco = false) {
   return candidates.find((p) => fs.existsSync(p)) || '';
 }
 
+const STAGE_POOL_SIZE = 3;
+
 let settings = loadSettings();
 let mainWindow = null;
-let stageWindow = null;
+let stagePool = [];
 let tray = null;
 let isQuitting = false;
 let loopTimer = null;
@@ -46,51 +48,62 @@ function resolveAppUrl(query = '') {
   return `file://${indexHtml.replace(/\\/g, '/')}${query}`;
 }
 
+function getAllThemes() {
+  return wallpaperServer.discoverAllThemes(settings.customMediaPaths || []);
+}
+
 function getActiveTheme(themes = []) {
   return themes.find((t) => t.id === settings.activeThemeId) || themes[0];
 }
 
 function broadcastState(extra = {}) {
   const payload = { settings, ...extra };
-  for (const w of [mainWindow, stageWindow]) {
+  for (const w of [mainWindow, ...stagePool]) {
     if (w && !w.isDestroyed()) {
       w.webContents.send('mirage:state', payload);
     }
   }
 }
 
-function createStageWindow() {
-  if (stageWindow && !stageWindow.isDestroyed()) return stageWindow;
-  stageWindow = new BrowserWindow({
-    width: 960,
-    height: 680,
-    x: -3200,
-    y: -3200,
-    frame: false,
-    transparent: true,
-    skipTaskbar: true,
-    focusable: false,
-    hasShadow: false,
-    show: false,
-    webPreferences: {
-      preload: PRELOAD_PATH,
-      contextIsolation: true,
-      nodeIntegration: false,
-    },
-  });
-  stageWindow.setIgnoreMouseEvents(true, { forward: true });
-  stageWindow.loadURL(resolveAppUrl('?window=stage'));
-  return stageWindow;
+function createStagePool() {
+  stagePool = stagePool.filter((w) => w && !w.isDestroyed());
+  while (stagePool.length < STAGE_POOL_SIZE) {
+    const slot = stagePool.length;
+    const sw = new BrowserWindow({
+      width: 960,
+      height: 680,
+      x: -3200,
+      y: -3200,
+      frame: false,
+      transparent: true,
+      skipTaskbar: true,
+      focusable: false,
+      hasShadow: false,
+      show: false,
+      webPreferences: {
+        preload: PRELOAD_PATH,
+        contextIsolation: true,
+        nodeIntegration: false,
+      },
+    });
+    sw.setIgnoreMouseEvents(true, { forward: true });
+    sw.loadURL(resolveAppUrl(`?window=stage&slot=${slot}`));
+    stagePool.push(sw);
+  }
+  return stagePool;
 }
 
-function getStageHwndString() {
-  if (!stageWindow || stageWindow.isDestroyed()) return '0';
-  try {
-    const buf = stageWindow.getNativeWindowHandle();
-    if (buf.length >= 8) return buf.readBigInt64LE(0).toString();
-    if (buf.length >= 4) return String(buf.readInt32LE(0));
-  } catch {}
-  return '0';
+function getStageHwndStrings() {
+  const out = [];
+  for (const sw of stagePool) {
+    if (!sw || sw.isDestroyed()) continue;
+    try {
+      const buf = sw.getNativeWindowHandle();
+      if (buf.length >= 8) out.push(buf.readBigInt64LE(0).toString());
+      else if (buf.length >= 4) out.push(String(buf.readInt32LE(0)));
+    } catch {}
+  }
+  return out;
 }
 
 function createMainWindow() {
@@ -138,12 +151,32 @@ async function runCompositorTick() {
     .map(([k]) => k);
 
   await win32Bridge.tick({
-    stageHwnd: getStageHwndString(),
+    stageHwnds: getStageHwndStrings(),
     enabled: Boolean(settings.overlayEnabled),
     bossHidden: Boolean(settings.bossKeyHidden),
     opacityPct: Number(settings.clientOpacityPct || 86),
     enabledApps,
   });
+}
+
+async function activateLocalMediaFile(filePath) {
+  if (!filePath || !fs.existsSync(filePath)) return '';
+  const resolved = path.resolve(filePath);
+  const nextMedia = Array.from(new Set([resolved, ...(settings.customMediaPaths || [])])).slice(0, 30);
+  const themeId = `local:${resolved}`;
+  settings = saveSettings({
+    ...settings,
+    customMediaPaths: nextMedia,
+    activeThemeId: themeId,
+    overlayEnabled: true,
+    bossKeyHidden: false,
+  });
+  await wallpaperServer.start();
+  wallpaperServer.setActiveFile(resolved);
+  const themes = getAllThemes();
+  await runCompositorTick();
+  broadcastState({ themes, triggerBurst: true });
+  return resolved;
 }
 
 function setupTrayAndShortcuts() {
@@ -190,12 +223,13 @@ function setupTrayAndShortcuts() {
 function setupIpc() {
   ipcMain.handle('mirage:getState', async () => {
     await wallpaperServer.start();
-    const themes = wallpaperServer.discoverAllThemes();
+    const themes = getAllThemes();
     const active = getActiveTheme(themes);
     wallpaperServer.setActiveFile(active?.filePath || '');
-    const liveRes = win32Bridge.available ? await win32Bridge.scan(getStageHwndString()) : { windows: [] };
+    const stageHwnds = getStageHwndStrings();
+    const liveRes = win32Bridge.available ? await win32Bridge.scan(stageHwnds) : { windows: [] };
     const apps = await cdpInjector.scanApps(settings.customPaths || {}, liveRes.windows || []);
-    return { settings, themes, apps, liveWindows: liveRes.windows || [] };
+    return { settings, themes, apps, liveWindows: liveRes.windows || [], stagePoolSize: STAGE_POOL_SIZE };
   });
 
   ipcMain.handle('mirage:updateSettings', async (_ev, patch) => {
@@ -209,7 +243,7 @@ function setupIpc() {
     if (mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.setBackgroundColor(settings.theme === 'frosted' ? '#F4F6FB' : '#0B0E17');
     }
-    const themes = wallpaperServer.discoverAllThemes();
+    const themes = getAllThemes();
     const active = getActiveTheme(themes);
     wallpaperServer.setActiveFile(active?.filePath || '');
     await runCompositorTick();
@@ -227,7 +261,7 @@ function setupIpc() {
   );
 
   ipcMain.handle('mirage:injectCdp', async (_ev, appId = 'all') => {
-    const themes = wallpaperServer.discoverAllThemes();
+    const themes = getAllThemes();
     const active = getActiveTheme(themes);
     return cdpInjector.injectAll(active, settings, appId);
   });
@@ -246,32 +280,12 @@ function setupIpc() {
       filters: [{ name: 'Wallpapers (MP4/WebM/Image)', extensions: ['mp4', 'webm', 'mov', 'png', 'jpg', 'jpeg', 'webp', 'gif'] }],
     });
     if (!res.canceled && res.filePaths[0]) {
-      const picked = res.filePaths[0];
-      const themeId = `local:${picked}`;
-      settings = saveSettings({ ...settings, activeThemeId: themeId, overlayEnabled: true, bossKeyHidden: false });
-      await wallpaperServer.start();
-      wallpaperServer.setActiveFile(picked);
-      const themes = wallpaperServer.discoverAllThemes();
-      if (!themes.some((t) => t.id === themeId)) {
-        const ext = path.extname(picked).toLowerCase();
-        const isVideo = ['.mp4', '.webm', '.mov', '.m4v'].includes(ext);
-        themes.unshift({
-          id: themeId,
-          title: path.basename(picked, ext),
-          source: 'local',
-          kind: isVideo ? 'video' : 'image',
-          accentHex: '#38BDF8',
-          secondaryHex: '#A78BFA',
-          filePath: picked,
-          mediaUrl: `http://127.0.0.1:${wallpaperServer.port}/media?p=${encodeURIComponent(picked)}`,
-          thumbUrl: !isVideo ? `http://127.0.0.1:${wallpaperServer.port}/thumb?p=${encodeURIComponent(picked)}` : '',
-        });
-      }
-      broadcastState({ themes, triggerBurst: true });
-      return picked;
+      return activateLocalMediaFile(res.filePaths[0]);
     }
     return '';
   });
+
+  ipcMain.handle('mirage:importMediaPath', async (_ev, filePath) => activateLocalMediaFile(filePath));
 
   ipcMain.handle('mirage:pickAppExe', async (_ev, appId) => {
     const res = await dialog.showOpenDialog(mainWindow, {
@@ -306,7 +320,7 @@ app.whenReady().then(async () => {
   await wallpaperServer.start();
   setupIpc();
   createMainWindow();
-  createStageWindow();
+  createStagePool();
   setupTrayAndShortcuts();
   loopTimer = setInterval(() => {
     runCompositorTick().catch(() => {});

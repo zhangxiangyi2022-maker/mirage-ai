@@ -113,11 +113,12 @@ export class Win32Bridge {
     this.lastAlpha = new Map();
   }
 
-  scan(stageHwndStr = '0') {
+  scan(stageHwndOrList = '0') {
     const w32 = this.w32;
     if (!w32) return { ok: false, windows: [] };
 
-    const ignoreHwnd = BigInt(stageHwndStr || '0');
+    const rawList = Array.isArray(stageHwndOrList) ? stageHwndOrList : [stageHwndOrList];
+    const ignoreHwnds = new Set(rawList.map((v) => BigInt(v || '0')));
     const selfPid = process.pid;
     const fgHwnd = BigInt(w32.GetForegroundWindow() || 0);
     const pidCache = new Map();
@@ -133,7 +134,7 @@ export class Win32Bridge {
 
     while (hwndVal && guard++ < 450) {
       const hBig = BigInt(hwndVal);
-      if (hBig !== ignoreHwnd && w32.IsWindowVisible(hwndVal) && !w32.IsIconic(hwndVal)) {
+      if (!ignoreHwnds.has(hBig) && w32.IsWindowVisible(hwndVal) && !w32.IsIconic(hwndVal)) {
         let cloaked = false;
         try {
           if (w32.DwmGetWindowInt(hwndVal, DWMWA_CLOAKED, cloakedOut, 4) === 0 && cloakedOut[0] !== 0) {
@@ -225,16 +226,22 @@ export class Win32Bridge {
     this.lastAlpha.delete(hwnd);
   }
 
-  async tick({ stageHwnd = '0', enabled = true, bossHidden = false, opacityPct = 86, enabledApps = [] }) {
+  async tick({ stageHwnd = '0', stageHwnds = [], enabled = true, bossHidden = false, opacityPct = 86, enabledApps = [] }) {
     const w32 = this.w32;
-    if (!w32) return { ok: false, windows: [] };
+    if (!w32) return { ok: false, windows: [], boundCount: 0 };
 
-    const res = this.scan(stageHwnd);
+    const pool = Array.isArray(stageHwnds) && stageHwnds.length > 0
+      ? stageHwnds
+      : stageHwnd && stageHwnd !== '0'
+        ? [stageHwnd]
+        : [];
+
+    const res = this.scan(pool);
     const activeSet = new Set(enabledApps);
     const clampedPct = Math.max(58, Math.min(98, Number(opacityPct) || 86));
     const alpha = Math.round((clampedPct / 100) * 255);
 
-    let primaryTarget = null;
+    const targets = [];
     const activeHwnds = new Set();
 
     for (const w of res.windows) {
@@ -242,9 +249,7 @@ export class Win32Bridge {
       if (want) {
         activeHwnds.add(w.rawHwnd);
         this.applyOpacity(w.rawHwnd, alpha);
-        if (!primaryTarget || w.isForeground) {
-          primaryTarget = w;
-        }
+        targets.push(w);
       } else {
         this.restoreWindow(w.rawHwnd);
       }
@@ -254,24 +259,31 @@ export class Win32Bridge {
       if (!activeHwnds.has(h)) this.restoreWindow(h);
     }
 
-    const stagePtr = Number(stageHwnd || 0);
-    if (stagePtr && w32.IsWindow(stagePtr)) {
-      if (primaryTarget) {
+    // Prioritize foreground window first, followed by top-to-bottom Z-order windows
+    targets.sort((a, b) => Number(b.isForeground) - Number(a.isForeground));
+
+    let boundCount = 0;
+    for (let i = 0; i < pool.length; i++) {
+      const stagePtr = Number(pool[i] || 0);
+      if (!stagePtr || !w32.IsWindow(stagePtr)) continue;
+      const target = targets[i];
+      if (target) {
         w32.SetWindowPos(
           stagePtr,
-          primaryTarget.rawHwnd,
-          primaryTarget.left,
-          primaryTarget.top,
-          primaryTarget.width,
-          primaryTarget.height,
+          target.rawHwnd,
+          target.left,
+          target.top,
+          target.width,
+          target.height,
           SWP_NOACTIVATE | SWP_SHOWWINDOW
         );
+        boundCount++;
       } else {
         w32.SetWindowPos(stagePtr, 0, 0, 0, 0, 0, SWP_NOACTIVATE | SWP_HIDEWINDOW | SWP_NOSIZE | SWP_NOMOVE);
       }
     }
 
-    return res;
+    return { ...res, boundCount, poolSize: pool.length };
   }
 
   async restoreAndStop() {

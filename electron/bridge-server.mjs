@@ -60,9 +60,9 @@ const server = http.createServer(async (req, res) => {
   }
 
   if (p === '/api/state') {
-    const themes = wallpaperServer.discoverAllThemes();
+    const themes = wallpaperServer.discoverAllThemes(settings.customMediaPaths || []);
     const apps = await cdpInjector.scanApps(settings.customPaths || {}, []);
-    return sendJson(res, { settings, themes, apps, liveWindows: [] });
+    return sendJson(res, { settings, themes, apps, liveWindows: [], stagePoolSize: 3 });
   }
   if (p === '/api/settings' && req.method === 'POST') {
     const patch = await readJson(req);
@@ -72,9 +72,30 @@ const server = http.createServer(async (req, res) => {
       enabledAppIds: { ...settings.enabledAppIds, ...(patch?.enabledAppIds || {}) },
       customPaths: { ...settings.customPaths, ...(patch?.customPaths || {}) },
     });
-    const themes = wallpaperServer.discoverAllThemes();
+    const themes = wallpaperServer.discoverAllThemes(settings.customMediaPaths || []);
     broadcast({ settings, themes, triggerBurst: Boolean(settings.domainBurstEnabled) });
     return sendJson(res, settings);
+  }
+  if (p === '/api/import-media' && req.method === 'POST') {
+    const { filePath, fileName, dataBase64 } = await readJson(req);
+    let resolved = filePath && fs.existsSync(filePath) ? path.resolve(filePath) : '';
+    if (!resolved && fileName && dataBase64) {
+      const safeName = path.basename(fileName).replace(/[^a-zA-Z0-9._-\u4e00-\u9fa5]/g, '_');
+      const saveDir = path.join(process.env.LOCALAPPDATA || path.resolve('.'), 'MirageAI', 'wallpapers');
+      fs.mkdirSync(saveDir, { recursive: true });
+      resolved = path.join(saveDir, safeName);
+      fs.writeFileSync(resolved, Buffer.from(dataBase64, 'base64'));
+    }
+    if (!resolved || !fs.existsSync(resolved)) {
+      return sendJson(res, { ok: false, message: '不支持或不存在的媒体文件' }, 400);
+    }
+    const nextMedia = Array.from(new Set([resolved, ...(settings.customMediaPaths || [])])).slice(0, 30);
+    const themeId = `local:${resolved}`;
+    settings = saveSettings({ ...settings, customMediaPaths: nextMedia, activeThemeId: themeId, overlayEnabled: true, bossKeyHidden: false });
+    wallpaperServer.setActiveFile(resolved);
+    const themes = wallpaperServer.discoverAllThemes(nextMedia);
+    broadcast({ settings, themes, triggerBurst: true });
+    return sendJson(res, { ok: true, filePath: resolved, themeId });
   }
   if (p === '/api/launch' && req.method === 'POST') {
     const { appId, withCdp } = await readJson(req);

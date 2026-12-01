@@ -27,6 +27,20 @@ if (typeof window !== 'undefined' && !window.mirage) {
     injectCdp: (appId = 'all') => post('/api/inject', { appId }),
     revertAll: () => post('/api/revert', {}),
     pickMedia: async () => '',
+    importMediaPath: (filePath) => post('/api/import-media', { filePath }).then((r) => r?.filePath || ''),
+    importDroppedFile: (file) =>
+      new Promise((resolve) => {
+        if (!file) return resolve('');
+        const reader = new FileReader();
+        reader.onload = async () => {
+          const b64 = String(reader.result || '').split(',')[1] || '';
+          const r = await post('/api/import-media', { fileName: file.name, dataBase64: b64 });
+          resolve(r?.filePath || '');
+        };
+        reader.onerror = () => resolve('');
+        reader.readAsDataURL(file);
+      }),
+    getDroppedFilePath: (file) => file?.path || '',
     pickAppExe: async () => '',
     windowControl: async () => true,
     onState: (cb) => {
