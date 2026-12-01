@@ -26,7 +26,19 @@ if (typeof window !== 'undefined' && !window.mirage) {
     launchApp: (appId, withCdp = true) => post('/api/launch', { appId, withCdp }),
     injectCdp: (appId = 'all') => post('/api/inject', { appId }),
     revertAll: () => post('/api/revert', {}),
-    pickMedia: async () => '',
+    pickMedia: () =>
+      new Promise((resolve) => {
+        const inp = document.createElement('input');
+        inp.type = 'file';
+        inp.accept = '.mp4,.webm,.mov,.m4v,.png,.jpg,.jpeg,.webp,.gif';
+        inp.onchange = async () => {
+          const f = inp.files?.[0];
+          if (!f) return resolve('');
+          const saved = await window.mirage.importDroppedFile(f);
+          resolve(saved || '');
+        };
+        inp.click();
+      }),
     importMediaPath: (filePath) => post('/api/import-media', { filePath }).then((r) => r?.filePath || ''),
     importDroppedFile: (file) =>
       new Promise((resolve) => {

@@ -70,7 +70,10 @@ export default function App() {
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', settings.theme || 'dark');
-  }, [settings.theme]);
+    if (isStage) {
+      document.title = 'MirageAI Stage Backdrop';
+    }
+  }, [settings.theme, isStage]);
 
   if (isStage) {
     return <StageBackdrop theme={activeTheme} settings={settings} burstSeq={burstSeq} />;
@@ -227,16 +230,20 @@ export default function App() {
             {isFrosted ? <Sun className="w-3.5 h-3.5 text-amber-500" /> : <Moon className="w-3.5 h-3.5 text-blue-400" />}
           </button>
 
-          <div style={{ background: 'var(--border-subtle)' }} className="w-px h-4 mx-0.5" />
-          <button onClick={() => window.mirage?.windowControl?.('minimize')} className="w-7 h-7 rounded-lg flex items-center justify-center hover:bg-white/10 cursor-pointer">
-            <Minus className="w-3.5 h-3.5" />
-          </button>
-          <button onClick={() => window.mirage?.windowControl?.('maximize')} className="w-7 h-7 rounded-lg flex items-center justify-center hover:bg-white/10 cursor-pointer">
-            <Square className="w-3 h-3" />
-          </button>
-          <button onClick={() => window.mirage?.windowControl?.('close')} className="w-7 h-7 rounded-lg flex items-center justify-center hover:bg-rose-500 hover:text-white cursor-pointer">
-            <X className="w-4 h-4" />
-          </button>
+          {navigator.userAgent.includes('Electron') && (
+            <>
+              <div style={{ background: 'var(--border-subtle)' }} className="w-px h-4 mx-0.5" />
+              <button onClick={() => window.mirage?.windowControl?.('minimize')} className="w-7 h-7 rounded-lg flex items-center justify-center hover:bg-white/10 cursor-pointer">
+                <Minus className="w-3.5 h-3.5" />
+              </button>
+              <button onClick={() => window.mirage?.windowControl?.('maximize')} className="w-7 h-7 rounded-lg flex items-center justify-center hover:bg-white/10 cursor-pointer">
+                <Square className="w-3 h-3" />
+              </button>
+              <button onClick={() => window.mirage?.windowControl?.('close')} className="w-7 h-7 rounded-lg flex items-center justify-center hover:bg-rose-500 hover:text-white cursor-pointer">
+                <X className="w-4 h-4" />
+              </button>
+            </>
+          )}
         </div>
       </header>
 
