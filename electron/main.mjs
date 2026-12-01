@@ -1,7 +1,7 @@
 import { app, BrowserWindow, ipcMain, Tray, Menu, globalShortcut, dialog, nativeImage } from 'electron';
 import path from 'node:path';
 import fs from 'node:fs';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { loadSettings, saveSettings } from './services/settings-store.mjs';
 import { WallpaperServer } from './services/wallpaper-server.mjs';
 import { CdpInjector } from './services/cdp-injector.mjs';
@@ -45,7 +45,7 @@ function resolveAppUrl(query = '') {
   const devUrl = process.env.VITE_DEV_SERVER_URL;
   if (devUrl) return `${devUrl}${query}`;
   const indexHtml = path.join(ROOT_DIR, 'dist', 'index.html');
-  return `file://${indexHtml.replace(/\\/g, '/')}${query}`;
+  return `${pathToFileURL(indexHtml).href}${query}`;
 }
 
 function getAllThemes() {
@@ -108,6 +108,7 @@ function getStageHwndStrings() {
 
 function createMainWindow() {
   if (mainWindow && !mainWindow.isDestroyed()) {
+    if (mainWindow.isMinimized()) mainWindow.restore();
     mainWindow.show();
     mainWindow.focus();
     return mainWindow;
@@ -130,11 +131,14 @@ function createMainWindow() {
   });
 
   mainWindow.loadURL(resolveAppUrl('?window=main'));
-  mainWindow.once('ready-to-show', () => {
-    if (!process.argv.includes('--verify-ui')) {
+  const showMain = () => {
+    if (mainWindow && !mainWindow.isDestroyed() && !process.argv.includes('--verify-ui')) {
       mainWindow.show();
+      mainWindow.focus();
     }
-  });
+  };
+  mainWindow.once('ready-to-show', showMain);
+  setTimeout(showMain, 800);
   mainWindow.on('close', (e) => {
     if (!isQuitting && !process.argv.includes('--verify-ui')) {
       e.preventDefault();
@@ -316,16 +320,29 @@ function setupIpc() {
   });
 }
 
-app.whenReady().then(async () => {
-  await wallpaperServer.start();
-  setupIpc();
-  createMainWindow();
-  createStagePool();
-  setupTrayAndShortcuts();
-  loopTimer = setInterval(() => {
-    runCompositorTick().catch(() => {});
-  }, 160);
-});
+if (process.platform === 'win32') {
+  app.setAppUserModelId('com.youzi.mirageai');
+}
+
+const gotSingleLock = process.argv.includes('--verify-ui') ? true : app.requestSingleInstanceLock();
+if (!gotSingleLock) {
+  app.quit();
+} else {
+  app.on('second-instance', () => {
+    createMainWindow();
+  });
+
+  app.whenReady().then(async () => {
+    await wallpaperServer.start();
+    setupIpc();
+    createMainWindow();
+    createStagePool();
+    setupTrayAndShortcuts();
+    loopTimer = setInterval(() => {
+      runCompositorTick().catch(() => {});
+    }, 160);
+  });
+}
 
 app.on('before-quit', async () => {
   isQuitting = true;
