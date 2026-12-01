@@ -1,5 +1,7 @@
 import path from 'node:path';
-import koffi from 'koffi';
+import { createRequire } from 'node:module';
+
+const require = createRequire(import.meta.url);
 
 const GW_HWNDNEXT = 2;
 const GWL_EXSTYLE = -20;
@@ -23,6 +25,7 @@ function initWin32() {
     return api;
   }
   try {
+    const koffi = require('koffi');
     const user32 = koffi.load('user32.dll');
     const dwmapi = koffi.load('dwmapi.dll');
     const kernel32 = koffi.load('kernel32.dll');
