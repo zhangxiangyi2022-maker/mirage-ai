@@ -1,0 +1,53 @@
+{
+  "name": "mirage-ai-desktop",
+  "version": "2.0.0",
+  "description": "Zero-PowerShell Electron Dynamic Wallpaper & Glass Skin Compositor for Windows Desktop AI Apps",
+  "type": "module",
+  "main": "electron/main.mjs",
+  "author": "Youzi",
+  "license": "MIT",
+  "scripts": {
+    "dev:vite": "vite --port 5189 --strictPort",
+    "dev:electron": "electron .",
+    "build:web": "vite build",
+    "start": "vite build && electron .",
+    "pack:dir": "vite build && electron-builder --dir",
+    "test": "node --test test/*.test.mjs"
+  },
+  "dependencies": {
+    "koffi": "^3.3.8",
+    "lucide-react": "^1.10.0",
+    "react": "^19.2.0",
+    "react-dom": "^19.2.0"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.1.18",
+    "@vitejs/plugin-react": "^5.1.1",
+    "electron": "^45.5.0",
+    "electron-builder": "^26.8.1",
+    "tailwindcss": "^4.1.18",
+    "vite": "^7.3.0"
+  },
+  "build": {
+    "appId": "com.youzi.mirageai",
+    "productName": "MirageAI",
+    "asar": false,
+    "electronDist": "node_modules/electron/dist",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "dist/**/*",
+      "electron/**/*",
+      "public/**/*",
+      "package.json"
+    ],
+    "win": {
+      "icon": "public/mirageai.ico",
+      "signAndEditExecutable": false,
+      "target": [
+        "dir"
+      ]
+    }
+  }
+}
