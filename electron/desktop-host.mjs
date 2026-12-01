@@ -127,12 +127,17 @@ function sendJson(res, obj, code = 200) {
 let uiChild = null;
 let stageChild = null;
 let stageHwndStr = '0';
+const mainUiClients = new Set();
+let hadUiConnection = false;
+let disconnectTimer = null;
 
 function launchUiWindow() {
   const browserExe = findBrowserExe();
   if (!browserExe) return null;
   const profileDir = path.join(process.env.LOCALAPPDATA || os.tmpdir(), 'MirageAI', 'desktop-ui-profile');
   fs.mkdirSync(profileDir, { recursive: true });
+  // Note: On Windows 11 with Edge Startup Boost, the spawned msedge.exe stub hands off to the
+  // existing broker process and exits immediately with code 0. Never exit the server on stub exit!
   const child = spawn(
     browserExe,
     [
@@ -142,11 +147,9 @@ function launchUiWindow() {
       '--no-first-run',
       '--no-default-browser-check',
     ],
-    { detached: false, stdio: 'ignore', windowsHide: false }
+    { detached: true, stdio: 'ignore', windowsHide: false }
   );
-  child.on('exit', async () => {
-    await cleanupAndExit();
-  });
+  child.unref();
   return child;
 }
 
@@ -194,19 +197,24 @@ function tryBindStageWindowStyle() {
   } catch {}
 }
 
+let stageLaunched = false;
 async function runCompositorTick() {
   if (!win32Bridge.available) return;
   tryBindStageWindowStyle();
   const enabledApps = Object.entries(settings.enabledAppIds || {})
     .filter(([, v]) => Boolean(v))
     .map(([k]) => k);
-  await win32Bridge.tick({
+  const res = await win32Bridge.tick({
     stageHwnds: stageHwndStr !== '0' ? [stageHwndStr] : [],
     enabled: Boolean(settings.overlayEnabled),
     bossHidden: Boolean(settings.bossKeyHidden),
     opacityPct: Number(settings.clientOpacityPct || 86),
     enabledApps,
   });
+  if (!stageLaunched && settings.overlayEnabled && !settings.bossKeyHidden && (res.windows || []).some((w) => enabledApps.includes(w.appId))) {
+    stageLaunched = true;
+    stageChild = launchStageBackdropWindow();
+  }
 }
 
 // Poll Alt+Q Boss Key cleanly via GetAsyncKeyState (edge-triggered)
@@ -251,7 +259,7 @@ const server = http.createServer(async (req, res) => {
 
   if (p === '/api/ping') return sendJson(res, { ok: true });
   if (p === '/api/focus-ui') {
-    if (!uiChild || uiChild.killed) uiChild = launchUiWindow();
+    launchUiWindow();
     return sendJson(res, { ok: true });
   }
 
@@ -259,7 +267,26 @@ const server = http.createServer(async (req, res) => {
     res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive' });
     res.write(':\n\n');
     sseClients.add(res);
-    req.on('close', () => sseClients.delete(res));
+    const isStageConn = String(req.headers.referer || '').includes('window=stage');
+    if (!isStageConn) {
+      mainUiClients.add(res);
+      hadUiConnection = true;
+      if (disconnectTimer) {
+        clearTimeout(disconnectTimer);
+        disconnectTimer = null;
+      }
+    }
+    req.on('close', () => {
+      sseClients.delete(res);
+      if (!isStageConn) {
+        mainUiClients.delete(res);
+        if (hadUiConnection && mainUiClients.size === 0) {
+          disconnectTimer = setTimeout(() => {
+            if (mainUiClients.size === 0) cleanupAndExit();
+          }, 6000);
+        }
+      }
+    });
     return;
   }
 
@@ -357,7 +384,6 @@ server.listen(PORT, '127.0.0.1', () => {
     return;
   }
   uiChild = launchUiWindow();
-  stageChild = launchStageBackdropWindow();
   setInterval(() => {
     checkBossHotkey();
     runCompositorTick().catch(() => {});
