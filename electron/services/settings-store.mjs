@@ -6,14 +6,14 @@ const DATA_DIR = path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), '
 const SETTINGS_FILE = path.join(DATA_DIR, 'settings-v2.json');
 
 export const DEFAULT_SETTINGS = {
-  theme: 'dark', // 'dark' | 'frosted'
+  theme: 'frosted', // 'frosted' (暖白纸感) | 'dark' (哑光墨黑)
   overlayEnabled: true,
   bossKeyHidden: false,
-  activeThemeId: 'preset:void-cosmos',
+  activeThemeId: 'preset:claude-amber',
   clientOpacityPct: 86, // 62..96
-  stageDimPct: 32, // 0..82
-  wallpaperBlur: 3, // 0..24
-  glassBlur: 18, // 0..36
+  stageDimPct: 28, // 0..82
+  wallpaperBlur: 0, // 0..24 (0 = crisp & zero GPU blur cost)
+  glassBlur: 16, // 0..36
   domainBurstEnabled: true,
   autoAccentBorder: true,
   videoMuted: true,

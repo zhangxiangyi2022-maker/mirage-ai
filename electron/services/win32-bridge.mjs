@@ -114,17 +114,24 @@ export class Win32Bridge {
     this.available = Boolean(this.w32);
     this.originalExStyles = new Map();
     this.lastAlpha = new Map();
+    this.pidCache = new Map();
+    this.pidCacheClearedAt = Date.now();
   }
 
   scan(stageHwndOrList = '0') {
     const w32 = this.w32;
     if (!w32) return { ok: false, windows: [] };
 
+    if (Date.now() - this.pidCacheClearedAt > 60000) {
+      this.pidCache.clear();
+      this.pidCacheClearedAt = Date.now();
+    }
+
     const rawList = Array.isArray(stageHwndOrList) ? stageHwndOrList : [stageHwndOrList];
     const ignoreHwnds = new Set(rawList.map((v) => BigInt(v || '0')));
     const selfPid = process.pid;
     const fgHwnd = BigInt(w32.GetForegroundWindow() || 0);
-    const pidCache = new Map();
+    const pidCache = this.pidCache;
     const windows = [];
 
     const titleBuf = new Uint16Array(256);

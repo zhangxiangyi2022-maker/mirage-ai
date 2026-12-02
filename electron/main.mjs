@@ -57,8 +57,27 @@ function resolveAppUrl(query = '') {
   return `${pathToFileURL(indexHtml).href}${query}`;
 }
 
-function getAllThemes() {
-  return wallpaperServer.discoverAllThemes(settings.customMediaPaths || []);
+let cachedThemes = null;
+let cachedApps = null;
+let lastAppsScanAt = 0;
+let saveTimer = null;
+
+function persistSettings(nextObj) {
+  settings = nextObj;
+  if (saveTimer) clearTimeout(saveTimer);
+  saveTimer = setTimeout(() => {
+    try {
+      saveSettings(settings);
+    } catch {}
+  }, 240);
+  return settings;
+}
+
+function getAllThemes(forceRescan = false) {
+  if (!cachedThemes || forceRescan) {
+    cachedThemes = wallpaperServer.discoverAllThemes(settings.customMediaPaths || []);
+  }
+  return cachedThemes;
 }
 
 function getActiveTheme(themes = []) {
@@ -74,9 +93,10 @@ function broadcastState(extra = {}) {
   }
 }
 
-function createStagePool() {
+function ensureStagePool(neededCount = 0) {
   stagePool = stagePool.filter((w) => w && !w.isDestroyed());
-  while (stagePool.length < STAGE_POOL_SIZE) {
+  const target = Math.min(STAGE_POOL_SIZE, Math.max(0, neededCount));
+  while (stagePool.length < target) {
     const slot = stagePool.length;
     const sw = new BrowserWindow({
       width: 960,
@@ -124,12 +144,12 @@ function createMainWindow() {
   }
   const winIcon = resolveIconPath(process.platform === 'win32');
   mainWindow = new BrowserWindow({
-    width: 1220,
-    height: 780,
-    minWidth: 980,
-    minHeight: 640,
+    width: 1180,
+    height: 760,
+    minWidth: 920,
+    minHeight: 620,
     frame: false,
-    backgroundColor: settings.theme === 'frosted' ? '#F4F6FB' : '#0B0E17',
+    backgroundColor: settings.theme === 'frosted' ? '#F7F5F0' : '#151514',
     icon: winIcon || undefined,
     show: false,
     webPreferences: {
@@ -163,13 +183,23 @@ async function runCompositorTick() {
     .filter(([, v]) => Boolean(v))
     .map(([k]) => k);
 
-  await win32Bridge.tick({
+  if (settings.overlayEnabled && !settings.bossKeyHidden && stagePool.length === 0) {
+    const pre = win32Bridge.scan([]);
+    const matchCount = (pre.windows || []).filter((w) => enabledApps.includes(w.appId)).length;
+    if (matchCount > 0) ensureStagePool(matchCount);
+  }
+
+  const res = await win32Bridge.tick({
     stageHwnds: getStageHwndStrings(),
     enabled: Boolean(settings.overlayEnabled),
     bossHidden: Boolean(settings.bossKeyHidden),
     opacityPct: Number(settings.clientOpacityPct || 86),
     enabledApps,
   });
+
+  if (res.boundCount > stagePool.length && stagePool.length < STAGE_POOL_SIZE) {
+    ensureStagePool(res.boundCount);
+  }
 }
 
 async function activateLocalMediaFile(filePath) {
@@ -186,7 +216,7 @@ async function activateLocalMediaFile(filePath) {
   });
   await wallpaperServer.start();
   wallpaperServer.setActiveFile(resolved);
-  const themes = getAllThemes();
+  const themes = getAllThemes(true);
   await runCompositorTick();
   broadcastState({ themes, triggerBurst: true });
   return resolved;
@@ -234,33 +264,41 @@ function setupTrayAndShortcuts() {
 }
 
 function setupIpc() {
-  ipcMain.handle('mirage:getState', async () => {
+  ipcMain.handle('mirage:getState', async (_ev, forceRefresh = false) => {
     await wallpaperServer.start();
-    const themes = getAllThemes();
+    const themes = getAllThemes(Boolean(forceRefresh));
     const active = getActiveTheme(themes);
     wallpaperServer.setActiveFile(active?.filePath || '');
-    const stageHwnds = getStageHwndStrings();
-    const liveRes = win32Bridge.available ? await win32Bridge.scan(stageHwnds) : { windows: [] };
-    const apps = await cdpInjector.scanApps(settings.customPaths || {}, liveRes.windows || []);
-    return { settings, themes, apps, liveWindows: liveRes.windows || [], stagePoolSize: STAGE_POOL_SIZE };
+    const now = Date.now();
+    const liveRes = win32Bridge.available ? win32Bridge.scan(getStageHwndStrings()) : { windows: [] };
+    if (!cachedApps || forceRefresh || now - lastAppsScanAt > 18000) {
+      cachedApps = await cdpInjector.scanApps(settings.customPaths || {}, liveRes.windows || []);
+      lastAppsScanAt = now;
+    }
+    return { settings, themes, apps: cachedApps, liveWindows: liveRes.windows || [], stagePoolSize: STAGE_POOL_SIZE };
   });
 
   ipcMain.handle('mirage:updateSettings', async (_ev, patch) => {
     const prevTheme = settings.activeThemeId;
-    settings = saveSettings({
+    const prevThemeMode = settings.theme;
+    persistSettings({
       ...settings,
       ...patch,
       enabledAppIds: { ...settings.enabledAppIds, ...(patch?.enabledAppIds || {}) },
       customPaths: { ...settings.customPaths, ...(patch?.customPaths || {}) },
     });
-    if (mainWindow && !mainWindow.isDestroyed()) {
-      mainWindow.setBackgroundColor(settings.theme === 'frosted' ? '#F4F6FB' : '#0B0E17');
+    if (prevThemeMode !== settings.theme && mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.setBackgroundColor(settings.theme === 'frosted' ? '#F7F5F0' : '#151514');
     }
-    const themes = getAllThemes();
-    const active = getActiveTheme(themes);
-    wallpaperServer.setActiveFile(active?.filePath || '');
-    await runCompositorTick();
-    broadcastState({ themes, triggerBurst: prevTheme !== settings.activeThemeId && settings.domainBurstEnabled });
+    if (prevTheme !== settings.activeThemeId) {
+      const themes = getAllThemes(false);
+      const active = getActiveTheme(themes);
+      wallpaperServer.setActiveFile(active?.filePath || '');
+      broadcastState({ triggerBurst: Boolean(settings.domainBurstEnabled) });
+    } else {
+      broadcastState();
+    }
+    runCompositorTick().catch(() => {});
     return settings;
   });
 
@@ -345,11 +383,11 @@ if (!gotSingleLock) {
     await wallpaperServer.start();
     setupIpc();
     createMainWindow();
-    createStagePool();
+    ensureStagePool(0);
     setupTrayAndShortcuts();
     loopTimer = setInterval(() => {
       runCompositorTick().catch(() => {});
-    }, 160);
+    }, 250);
   });
 }
 

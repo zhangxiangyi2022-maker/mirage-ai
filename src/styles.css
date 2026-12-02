@@ -1,30 +1,40 @@
 @import "tailwindcss";
 
 :root,
-[data-theme="dark"] {
-  --bg-canvas: #090d16;
-  --bg-sidebar: #0e1320;
-  --bg-surface: #131928;
-  --bg-pill: rgba(255, 255, 255, 0.06);
-  --bg-pill-hover: rgba(255, 255, 255, 0.11);
-  --fg-primary: #f1f5f9;
-  --fg-secondary: #94a3b8;
-  --fg-muted: #64748b;
-  --border-subtle: rgba(255, 255, 255, 0.09);
-  --border-strong: rgba(255, 255, 255, 0.18);
+[data-theme="frosted"] {
+  --bg-canvas: #f7f5f0;
+  --bg-sidebar: #f2efe8;
+  --bg-surface: #ffffff;
+  --bg-subtle: #efece4;
+  --bg-pill: rgba(24, 24, 22, 0.045);
+  --bg-pill-hover: rgba(24, 24, 22, 0.085);
+  --fg-primary: #181816;
+  --fg-secondary: #57554f;
+  --fg-muted: #8c8980;
+  --border-subtle: #e6e2d8;
+  --border-strong: #cfcac0;
+  --btn-ink-bg: #181816;
+  --btn-ink-fg: #faf9f5;
+  --accent-warm: #d9613b;
+  --track-bg: #dedad0;
 }
 
-[data-theme="frosted"] {
-  --bg-canvas: #f3f6fc;
-  --bg-sidebar: #eaf0f8;
-  --bg-surface: #ffffff;
-  --bg-pill: rgba(15, 23, 42, 0.05);
-  --bg-pill-hover: rgba(15, 23, 42, 0.09);
-  --fg-primary: #0f172a;
-  --fg-secondary: #475569;
-  --fg-muted: #64748b;
-  --border-subtle: rgba(15, 23, 42, 0.09);
-  --border-strong: rgba(15, 23, 42, 0.18);
+[data-theme="dark"] {
+  --bg-canvas: #151514;
+  --bg-sidebar: #1a1a18;
+  --bg-surface: #20201e;
+  --bg-subtle: #242421;
+  --bg-pill: rgba(255, 255, 255, 0.055);
+  --bg-pill-hover: rgba(255, 255, 255, 0.1);
+  --fg-primary: #f2efe9;
+  --fg-secondary: #a3a097;
+  --fg-muted: #6e6b64;
+  --border-subtle: #2a2926;
+  --border-strong: #3d3b37;
+  --btn-ink-bg: #f0ede6;
+  --btn-ink-fg: #151514;
+  --accent-warm: #e06d47;
+  --track-bg: #32312e;
 }
 
 html, body, #root {
@@ -32,16 +42,55 @@ html, body, #root {
   height: 100%;
   margin: 0;
   padding: 0;
-  font-family: "Segoe UI Variable Display", -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei UI", sans-serif;
+  font-family: "Segoe UI Variable Text", -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei UI", sans-serif;
+  letter-spacing: -0.005em;
 }
 
 .drag-region { -webkit-app-region: drag; }
 .no-drag { -webkit-app-region: no-drag; }
 
+/* Minimalist Braun-style tactile slider */
+input[type="range"].braun-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
+  height: 3px;
+  border-radius: 999px;
+  background: var(--track-bg);
+  outline: none;
+  cursor: pointer;
+}
+input[type="range"].braun-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  background: var(--btn-ink-bg);
+  border: 2px solid var(--bg-canvas);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.22);
+  transition: transform 0.12s ease;
+}
+input[type="range"].braun-slider::-webkit-slider-thumb:hover {
+  transform: scale(1.14);
+}
+
+::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--border-strong);
+  border-radius: 999px;
+}
+
 @keyframes mirageBurstRing {
-  0% { transform: scale(0.25); opacity: 0.72; }
-  100% { transform: scale(1.65); opacity: 0; }
+  0% { transform: scale(0.3); opacity: 0.65; }
+  100% { transform: scale(1.6); opacity: 0; }
 }
 .animate-domain-burst {
-  animation: mirageBurstRing 0.65s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  animation: mirageBurstRing 0.55s cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }
