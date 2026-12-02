@@ -7,12 +7,14 @@ const SETTINGS_FILE = path.join(DATA_DIR, 'settings-v2.json');
 
 export const DEFAULT_SETTINGS = {
   theme: 'frosted', // 'frosted' (暖白纸感) | 'dark' (哑光墨黑)
+  scopeMode: 'ai', // 'ai' (贴合 AI 窗口) | 'screen' (全屏覆盖)
   overlayEnabled: true,
   bossKeyHidden: false,
   activeThemeId: 'preset:claude-amber',
-  clientOpacityPct: 86, // 62..96
-  stageDimPct: 28, // 0..82
-  wallpaperBlur: 0, // 0..24 (0 = crisp & zero GPU blur cost)
+  veilPct: 28, // 8..65 (壁纸显影浓度，越大越清晰)
+  clientOpacityPct: 72,
+  stageDimPct: 10, // 0..60
+  wallpaperBlur: 0, // 0..20
   glassBlur: 16, // 0..36
   domainBurstEnabled: true,
   autoAccentBorder: true,

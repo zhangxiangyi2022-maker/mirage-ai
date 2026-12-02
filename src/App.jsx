@@ -109,7 +109,7 @@ export default function App() {
     };
 
   if (isStage) {
-    return <StageBackdrop theme={activeTheme} settings={settings} burstSeq={burstSeq} />;
+    return <StageBackdrop isStage={true} theme={activeTheme} settings={settings} burstSeq={burstSeq} />;
   }
 
   // Zero-lag optimistic update + 45ms debounced IPC flush for silky 120fps slider dragging
@@ -233,6 +233,34 @@ export default function App() {
         </div>
 
         <div className="no-drag flex items-center gap-2">
+          <div
+            style={{ background: 'var(--bg-pill)' }}
+            className="p-0.5 rounded-md flex items-center text-xs"
+          >
+            <button
+              onClick={() => updateSettings({ scopeMode: 'ai', overlayEnabled: true, bossKeyHidden: false }, true)}
+              style={{
+                background: (settings.scopeMode || 'ai') === 'ai' ? 'var(--bg-surface)' : 'transparent',
+                color: (settings.scopeMode || 'ai') === 'ai' ? 'var(--fg-primary)' : 'var(--fg-muted)',
+              }}
+              className="px-2.5 py-0.5 rounded font-medium transition cursor-pointer"
+              title="自动贴合 Antigravity / Claude / Codex 等窗口"
+            >
+              贴合 AI 窗
+            </button>
+            <button
+              onClick={() => updateSettings({ scopeMode: 'screen', overlayEnabled: true, bossKeyHidden: false }, true)}
+              style={{
+                background: settings.scopeMode === 'screen' ? 'var(--bg-surface)' : 'transparent',
+                color: settings.scopeMode === 'screen' ? 'var(--fg-primary)' : 'var(--fg-muted)',
+              }}
+              className="px-2.5 py-0.5 rounded font-medium transition cursor-pointer"
+              title="全屏覆盖鼠标穿透动态壁纸"
+            >
+              全屏透视
+            </button>
+          </div>
+
           <button
             onClick={() => updateSettings({ bossKeyHidden: !settings.bossKeyHidden }, true)}
             style={{
@@ -301,19 +329,12 @@ export default function App() {
           {/* Section 1: Stage Preview & Tactile Controls */}
           <section className="grid grid-cols-1 md:grid-cols-[1.25fr_1fr] gap-8 items-center">
             <div className="relative h-52 rounded-xl overflow-hidden shadow-sm">
-              <StageBackdrop theme={activeTheme} settings={settings} burstSeq={burstSeq} />
-              <div
-                style={{ opacity: Number(settings.clientOpacityPct ?? 86) / 100 }}
-                className="absolute inset-5 rounded-lg bg-[#181816]/85 border border-white/10 px-4 py-3 flex flex-col justify-between text-[#F5F2EB] pointer-events-none"
-              >
-                <div className="flex items-center justify-between text-[11px] text-white/60">
-                  <span>窗口效果预览</span>
-                  <span className="font-mono">{settings.clientOpacityPct ?? 86}%</span>
-                </div>
-                <div className="flex items-end justify-between gap-3">
-                  <span className="text-xs font-medium truncate">{activeTheme.title}</span>
-                  <span className="text-[11px] text-white/50 shrink-0 whitespace-nowrap">Alt+Q 还原</span>
-                </div>
+              <StageBackdrop isStage={false} theme={activeTheme} settings={settings} burstSeq={burstSeq} />
+              <div className="absolute inset-x-0 bottom-0 px-4 py-2.5 bg-gradient-to-t from-black/80 via-black/35 to-transparent flex items-center justify-between gap-3 text-white pointer-events-none">
+                <span className="text-xs font-medium truncate">{activeTheme.title}</span>
+                <span className="text-[11px] font-mono text-white/75 shrink-0 whitespace-nowrap">
+                  显影 {settings.veilPct ?? (100 - (settings.clientOpacityPct ?? 72))}% · Alt+Q 隐身
+                </span>
               </div>
             </div>
 
@@ -342,29 +363,34 @@ export default function App() {
               <div className="flex flex-col gap-4 text-xs">
                 <label className="flex flex-col gap-2">
                   <div className="flex justify-between">
-                    <span style={{ color: 'var(--fg-secondary)' }}>窗口不透明度</span>
-                    <span className="font-mono tabular-nums">{settings.clientOpacityPct ?? 86}%</span>
+                    <span style={{ color: 'var(--fg-secondary)' }}>壁纸显影浓度</span>
+                    <span className="font-mono tabular-nums">
+                      {settings.veilPct ?? (100 - (settings.clientOpacityPct ?? 72))}%
+                    </span>
                   </div>
                   <input
                     type="range"
-                    min="62"
-                    max="96"
-                    value={settings.clientOpacityPct ?? 86}
-                    onChange={(e) => updateSettings({ clientOpacityPct: Number(e.target.value) })}
+                    min="8"
+                    max="65"
+                    value={settings.veilPct ?? (100 - (settings.clientOpacityPct ?? 72))}
+                    onChange={(e) => {
+                      const v = Number(e.target.value);
+                      updateSettings({ veilPct: v, clientOpacityPct: 100 - v });
+                    }}
                     className="braun-slider"
                   />
                 </label>
 
                 <label className="flex flex-col gap-2">
                   <div className="flex justify-between">
-                    <span style={{ color: 'var(--fg-secondary)' }}>底色护眼遮罩</span>
-                    <span className="font-mono tabular-nums">{settings.stageDimPct ?? 28}%</span>
+                    <span style={{ color: 'var(--fg-secondary)' }}>暗色柔化压暗</span>
+                    <span className="font-mono tabular-nums">{settings.stageDimPct ?? 10}%</span>
                   </div>
                   <input
                     type="range"
                     min="0"
-                    max="82"
-                    value={settings.stageDimPct ?? 28}
+                    max="60"
+                    value={settings.stageDimPct ?? 10}
                     onChange={(e) => updateSettings({ stageDimPct: Number(e.target.value) })}
                     className="braun-slider"
                   />

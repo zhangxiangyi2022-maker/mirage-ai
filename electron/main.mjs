@@ -1,4 +1,4 @@
-import { app, BrowserWindow, ipcMain, Tray, Menu, globalShortcut, dialog, nativeImage } from 'electron';
+import { app, BrowserWindow, ipcMain, Tray, Menu, globalShortcut, dialog, nativeImage, screen } from 'electron';
 import path from 'node:path';
 import fs from 'node:fs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -101,8 +101,8 @@ function ensureStagePool(neededCount = 0) {
     const sw = new BrowserWindow({
       width: 960,
       height: 680,
-      x: -3200,
-      y: -3200,
+      x: 0,
+      y: 0,
       frame: false,
       transparent: true,
       skipTaskbar: true,
@@ -117,6 +117,11 @@ function ensureStagePool(neededCount = 0) {
     });
     sw.setIgnoreMouseEvents(true, { forward: true });
     sw.loadURL(resolveAppUrl(`?window=stage&slot=${slot}`));
+    sw.webContents.on('did-finish-load', () => {
+      if (!sw.isDestroyed()) {
+        sw.webContents.send('mirage:state', { settings, themes: getAllThemes(false) });
+      }
+    });
     stagePool.push(sw);
   }
   return stagePool;
@@ -179,27 +184,76 @@ function createMainWindow() {
 
 async function runCompositorTick() {
   if (!win32Bridge.available) return;
+  const active = Boolean(settings.overlayEnabled) && !Boolean(settings.bossKeyHidden);
+
+  // Fullscreen screen-wide veil mode (works even when zero AI apps are open!)
+  if (active && settings.scopeMode === 'screen') {
+    ensureStagePool(1);
+    const sw = stagePool[0];
+    if (sw && !sw.isDestroyed()) {
+      const wa = screen.getPrimaryDisplay().workArea;
+      sw.setIgnoreMouseEvents(true, { forward: true });
+      if (!sw.isVisible()) sw.showInactive();
+      const stageHwnds = getStageHwndStrings();
+      const ptr = Number(stageHwnds[0] || 0);
+      if (ptr && win32Bridge.w32) {
+        win32Bridge.ensureClickThroughStageStyle(ptr);
+        const mainBuf = mainWindow && !mainWindow.isDestroyed() ? mainWindow.getNativeWindowHandle() : null;
+        const mainPtr = mainBuf ? (mainBuf.length >= 8 ? Number(mainBuf.readBigInt64LE(0)) : mainBuf.readInt32LE(0)) : 0;
+        const mainFocused = mainWindow && !mainWindow.isDestroyed() && mainWindow.isFocused();
+        if (mainFocused && mainPtr) {
+          win32Bridge.w32.SetWindowPos(ptr, -2, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010);
+          win32Bridge.w32.SetWindowPos(ptr, mainPtr, wa.x, wa.y, wa.width, wa.height, 0x0010 | 0x0040);
+        } else {
+          win32Bridge.w32.SetWindowPos(ptr, -1, wa.x, wa.y, wa.width, wa.height, 0x0010 | 0x0040);
+        }
+      }
+    }
+    for (let i = 1; i < stagePool.length; i++) {
+      if (stagePool[i] && !stagePool[i].isDestroyed() && stagePool[i].isVisible()) stagePool[i].hide();
+    }
+    return;
+  }
+
   const enabledApps = Object.entries(settings.enabledAppIds || {})
     .filter(([, v]) => Boolean(v))
     .map(([k]) => k);
 
-  if (settings.overlayEnabled && !settings.bossKeyHidden && stagePool.length === 0) {
-    const pre = win32Bridge.scan([]);
-    const matchCount = (pre.windows || []).filter((w) => enabledApps.includes(w.appId)).length;
-    if (matchCount > 0) ensureStagePool(matchCount);
+  if (!active) {
+    for (const sw of stagePool) {
+      if (sw && !sw.isDestroyed() && sw.isVisible()) sw.hide();
+    }
+    return;
   }
 
-  const res = await win32Bridge.tick({
-    stageHwnds: getStageHwndStrings(),
-    enabled: Boolean(settings.overlayEnabled),
-    bossHidden: Boolean(settings.bossKeyHidden),
-    opacityPct: Number(settings.clientOpacityPct || 86),
+  const pre = win32Bridge.scan(getStageHwndStrings());
+  const matchCount = (pre.windows || []).filter((w) => enabledApps.includes(w.appId)).length;
+  if (matchCount === 0) {
+    for (const sw of stagePool) {
+      if (sw && !sw.isDestroyed() && sw.isVisible()) sw.hide();
+    }
+    return;
+  }
+
+  const needed = Math.min(STAGE_POOL_SIZE, matchCount);
+  ensureStagePool(needed);
+  for (let i = 0; i < stagePool.length; i++) {
+    const sw = stagePool[i];
+    if (!sw || sw.isDestroyed()) continue;
+    sw.setIgnoreMouseEvents(true, { forward: true });
+    if (i < needed) {
+      if (!sw.isVisible()) sw.showInactive(); // Wake Chromium GPU SwapChain!
+    } else if (sw.isVisible()) {
+      sw.hide();
+    }
+  }
+
+  await win32Bridge.tick({
+    stageHwnds: getStageHwndStrings().slice(0, needed),
+    enabled: true,
+    bossHidden: false,
     enabledApps,
   });
-
-  if (res.boundCount > stagePool.length && stagePool.length < STAGE_POOL_SIZE) {
-    ensureStagePool(res.boundCount);
-  }
 }
 
 async function activateLocalMediaFile(filePath) {
@@ -281,8 +335,10 @@ function setupIpc() {
   ipcMain.handle('mirage:updateSettings', async (_ev, patch) => {
     const prevTheme = settings.activeThemeId;
     const prevThemeMode = settings.theme;
+    const autoWake = patch?.activeThemeId ? { overlayEnabled: true, bossKeyHidden: false } : {};
     persistSettings({
       ...settings,
+      ...autoWake,
       ...patch,
       enabledAppIds: { ...settings.enabledAppIds, ...(patch?.enabledAppIds || {}) },
       customPaths: { ...settings.customPaths, ...(patch?.customPaths || {}) },
@@ -294,7 +350,7 @@ function setupIpc() {
       const themes = getAllThemes(false);
       const active = getActiveTheme(themes);
       wallpaperServer.setActiveFile(active?.filePath || '');
-      broadcastState({ triggerBurst: Boolean(settings.domainBurstEnabled) });
+      broadcastState({ themes, triggerBurst: Boolean(settings.domainBurstEnabled) });
     } else {
       broadcastState();
     }

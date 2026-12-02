@@ -6,12 +6,16 @@ const require = createRequire(import.meta.url);
 const GW_HWNDNEXT = 2;
 const GWL_EXSTYLE = -20;
 const WS_EX_LAYERED = 0x00080000;
-const LWA_ALPHA = 0x00000002;
+const WS_EX_TRANSPARENT = 0x00000020;
+const WS_EX_TOOLWINDOW = 0x00000080;
+const WS_EX_NOACTIVATE = 0x08000000;
 const SWP_NOSIZE = 0x0001;
 const SWP_NOMOVE = 0x0002;
 const SWP_NOACTIVATE = 0x0010;
 const SWP_SHOWWINDOW = 0x0040;
 const SWP_HIDEWINDOW = 0x0080;
+const HWND_TOPMOST = -1;
+const HWND_NOTOPMOST = -2;
 const DWMWA_EXTENDED_FRAME_BOUNDS = 9;
 const DWMWA_CLOAKED = 14;
 const PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
@@ -50,7 +54,6 @@ function initWin32() {
       GetWindowRect: user32.func('bool __stdcall GetWindowRect(intptr hWnd, _Out_ MIRAGE_RECT *lpRect)'),
       GetWindowLongW: user32.func('long __stdcall GetWindowLongW(intptr hWnd, int nIndex)'),
       SetWindowLongW: user32.func('long __stdcall SetWindowLongW(intptr hWnd, int nIndex, long dwNewLong)'),
-      SetLayeredWindowAttributes: user32.func('bool __stdcall SetLayeredWindowAttributes(intptr hwnd, uint32 crKey, uint8 bAlpha, uint32 dwFlags)'),
       SetWindowPos: user32.func('bool __stdcall SetWindowPos(intptr hWnd, intptr hWndInsertAfter, int X, int Y, int cx, int cy, uint32 uFlags)'),
       GetDpiForWindow: user32.func('uint32 __stdcall GetDpiForWindow(intptr hwnd)'),
       DwmGetWindowRect: dwmapi.func('long __stdcall DwmGetWindowAttribute(intptr hwnd, uint32 attr, _Out_ MIRAGE_RECT *pv, uint32 cb)'),
@@ -95,9 +98,9 @@ function getProcessName(w32, pid, pidCache) {
 function classifyWindowAppId(procName = '', title = '') {
   const p = procName.trim().toLowerCase();
   const t = title.trim().toLowerCase();
-  if (p === 'claude') return 'claude';
-  if (p === 'chatgpt' || p === 'codex' || t.startsWith('chatgpt') || t.startsWith('codex')) return 'codex';
-  if (p === 'antigravity' || (p === 'electron' && t.includes('antigravity'))) return 'antigravity';
+  if (p === 'claude' || p === 'claude-desktop') return 'claude';
+  if (p === 'chatgpt' || p === 'codex' || p === 'chatgpt-desktop' || t.startsWith('chatgpt') || t.startsWith('codex')) return 'codex';
+  if (p.includes('antigravity') || t.includes('antigravity')) return 'antigravity';
   if (p === 'cursor') return 'cursor';
   if (p === 'windsurf') return 'windsurf';
   if (p === 'trae') return 'trae';
@@ -112,10 +115,23 @@ export class Win32Bridge {
   constructor() {
     this.w32 = initWin32();
     this.available = Boolean(this.w32);
-    this.originalExStyles = new Map();
-    this.lastAlpha = new Map();
     this.pidCache = new Map();
     this.pidCacheClearedAt = Date.now();
+    this.styledStages = new Set();
+  }
+
+  ensureClickThroughStageStyle(stagePtr) {
+    const w32 = this.w32;
+    if (!w32 || !stagePtr || this.styledStages.has(stagePtr)) return;
+    try {
+      const ex = w32.GetWindowLongW(stagePtr, GWL_EXSTYLE);
+      w32.SetWindowLongW(
+        stagePtr,
+        GWL_EXSTYLE,
+        ex | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE
+      );
+      this.styledStages.add(stagePtr);
+    } catch {}
   }
 
   scan(stageHwndOrList = '0') {
@@ -140,6 +156,7 @@ export class Win32Bridge {
     const rectOut = {};
 
     let hwndVal = w32.GetTopWindow(0);
+    let prevRealWindow = 0; // Tracks the visible non-stage window immediately above in Z-order
     let guard = 0;
 
     while (hwndVal && guard++ < 450) {
@@ -155,48 +172,52 @@ export class Win32Bridge {
         if (!cloaked) {
           w32.GetWindowThreadProcessId(hwndVal, pidOut);
           const pid = pidOut[0];
-          if (pid && pid !== selfPid) {
-            const len = w32.GetWindowTextW(hwndVal, titleBuf, 255);
-            const title = decodeUtf16Buf(titleBuf, len).trim();
-            if (title && !title.startsWith('MirageAI')) {
-              const procName = getProcessName(w32, pid, pidCache);
-              const appId = classifyWindowAppId(procName, title);
-              if (appId) {
-                let gotRect = false;
-                try {
-                  if (w32.DwmGetWindowRect(hwndVal, DWMWA_EXTENDED_FRAME_BOUNDS, rectOut, 16) === 0) {
-                    gotRect = rectOut.right - rectOut.left > 0 && rectOut.bottom - rectOut.top > 0;
-                  }
-                } catch {}
-                if (!gotRect) {
-                  gotRect = Boolean(w32.GetWindowRect(hwndVal, rectOut));
-                }
-                if (gotRect) {
-                  const width = rectOut.right - rectOut.left;
-                  const height = rectOut.bottom - rectOut.top;
-                  if (width >= 260 && height >= 200) {
-                    let dpiScale = 1.0;
-                    try {
-                      const dpi = w32.GetDpiForWindow(hwndVal);
-                      if (dpi >= 96 && dpi <= 480) dpiScale = dpi / 96.0;
-                    } catch {}
-                    windows.push({
-                      hwnd: hBig.toString(),
-                      rawHwnd: hwndVal,
-                      appId,
-                      processName: procName,
-                      title,
-                      left: rectOut.left,
-                      top: rectOut.top,
-                      width,
-                      height,
-                      dpiScale,
-                      isForeground: hBig === fgHwnd,
-                    });
-                  }
-                }
-              }
+          const len = w32.GetWindowTextW(hwndVal, titleBuf, 255);
+          const title = decodeUtf16Buf(titleBuf, len).trim();
+
+          let gotRect = false;
+          try {
+            if (w32.DwmGetWindowRect(hwndVal, DWMWA_EXTENDED_FRAME_BOUNDS, rectOut, 16) === 0) {
+              gotRect = rectOut.right - rectOut.left > 0 && rectOut.bottom - rectOut.top > 0;
             }
+          } catch {}
+          if (!gotRect) {
+            gotRect = Boolean(w32.GetWindowRect(hwndVal, rectOut));
+          }
+
+          const width = gotRect ? rectOut.right - rectOut.left : 0;
+          const height = gotRect ? rectOut.bottom - rectOut.top : 0;
+          const isRealWindow = Boolean(title && width >= 260 && height >= 200);
+
+          if (isRealWindow && pid && pid !== selfPid && !title.startsWith('MirageAI')) {
+            const procName = getProcessName(w32, pid, pidCache);
+            const appId = classifyWindowAppId(procName, title);
+            if (appId) {
+              let dpiScale = 1.0;
+              try {
+                const dpi = w32.GetDpiForWindow(hwndVal);
+                if (dpi >= 96 && dpi <= 480) dpiScale = dpi / 96.0;
+              } catch {}
+              windows.push({
+                hwnd: hBig.toString(),
+                rawHwnd: hwndVal,
+                hwndAbove: prevRealWindow,
+                appId,
+                processName: procName,
+                title,
+                left: rectOut.left,
+                top: rectOut.top,
+                width,
+                height,
+                dpiScale,
+                isForeground: hBig === fgHwnd,
+              });
+            }
+          }
+
+          // Record this visible application window as the Z-order ceiling for any window below it
+          if (isRealWindow) {
+            prevRealWindow = hwndVal;
           }
         }
       }
@@ -206,39 +227,14 @@ export class Win32Bridge {
     return { ok: true, windows };
   }
 
-  applyOpacity(hwnd, alpha) {
+  /**
+   * Positions click-through translucent wallpaper veil windows:
+   * - Directly OVER each enabled AI window so Windows 11 DirectComposition apps show the live video immediately
+   * - Directly UNDER any non-target window (like MirageAI Studio itself or Explorer) that sits in front of the AI window!
+   */
+  async tick({ stageHwnd = '0', stageHwnds = [], enabled = true, bossHidden = false, enabledApps = [] }) {
     const w32 = this.w32;
-    if (!w32) return;
-    if (!this.originalExStyles.has(hwnd)) {
-      this.originalExStyles.set(hwnd, w32.GetWindowLongW(hwnd, GWL_EXSTYLE));
-    }
-    const orig = this.originalExStyles.get(hwnd);
-    if ((orig & WS_EX_LAYERED) === 0) {
-      w32.SetWindowLongW(hwnd, GWL_EXSTYLE, orig | WS_EX_LAYERED);
-    }
-    if (this.lastAlpha.get(hwnd) !== alpha) {
-      w32.SetLayeredWindowAttributes(hwnd, 0, alpha, LWA_ALPHA);
-      this.lastAlpha.set(hwnd, alpha);
-    }
-  }
-
-  restoreWindow(hwnd) {
-    const w32 = this.w32;
-    if (!w32 || !this.originalExStyles.has(hwnd)) return;
-    const orig = this.originalExStyles.get(hwnd);
-    try {
-      if (w32.IsWindow(hwnd)) {
-        w32.SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA);
-        w32.SetWindowLongW(hwnd, GWL_EXSTYLE, orig);
-      }
-    } catch {}
-    this.originalExStyles.delete(hwnd);
-    this.lastAlpha.delete(hwnd);
-  }
-
-  async tick({ stageHwnd = '0', stageHwnds = [], enabled = true, bossHidden = false, opacityPct = 86, enabledApps = [] }) {
-    const w32 = this.w32;
-    if (!w32) return { ok: false, windows: [], boundCount: 0 };
+    if (!w32) return { ok: false, windows: [], boundCount: 0, poolSize: 0 };
 
     const pool = Array.isArray(stageHwnds) && stageHwnds.length > 0
       ? stageHwnds
@@ -248,58 +244,60 @@ export class Win32Bridge {
 
     const res = this.scan(pool);
     const activeSet = new Set(enabledApps);
-    const clampedPct = Math.max(58, Math.min(98, Number(opacityPct) || 86));
-    const alpha = Math.round((clampedPct / 100) * 255);
-
     const targets = [];
-    const activeHwnds = new Set();
 
-    for (const w of res.windows) {
-      const want = enabled && !bossHidden && activeSet.has(w.appId);
-      if (want) {
-        activeHwnds.add(w.rawHwnd);
-        this.applyOpacity(w.rawHwnd, alpha);
-        targets.push(w);
-      } else {
-        this.restoreWindow(w.rawHwnd);
+    if (enabled && !bossHidden) {
+      for (const w of res.windows) {
+        if (activeSet.has(w.appId)) {
+          targets.push(w);
+        }
       }
     }
 
-    for (const h of Array.from(this.originalExStyles.keys())) {
-      if (!activeHwnds.has(h)) this.restoreWindow(h);
-    }
-
-    // Prioritize foreground window first, followed by top-to-bottom Z-order windows
     targets.sort((a, b) => Number(b.isForeground) - Number(a.isForeground));
 
     let boundCount = 0;
     for (let i = 0; i < pool.length; i++) {
       const stagePtr = Number(pool[i] || 0);
       if (!stagePtr || !w32.IsWindow(stagePtr)) continue;
+      this.ensureClickThroughStageStyle(stagePtr);
+
       const target = targets[i];
       if (target) {
-        w32.SetWindowPos(
-          stagePtr,
-          target.rawHwnd,
-          target.left,
-          target.top,
-          target.width,
-          target.height,
-          SWP_NOACTIVATE | SWP_SHOWWINDOW
-        );
+        if (target.isForeground || !target.hwndAbove) {
+          w32.SetWindowPos(
+            stagePtr,
+            HWND_TOPMOST,
+            target.left,
+            target.top,
+            target.width,
+            target.height,
+            SWP_NOACTIVATE | SWP_SHOWWINDOW
+          );
+        } else {
+          // Drop topmost first, then sandwich directly behind hwndAbove (which is directly IN FRONT of target!)
+          w32.SetWindowPos(stagePtr, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+          w32.SetWindowPos(
+            stagePtr,
+            target.hwndAbove,
+            target.left,
+            target.top,
+            target.width,
+            target.height,
+            SWP_NOACTIVATE | SWP_SHOWWINDOW
+          );
+        }
         boundCount++;
       } else {
-        w32.SetWindowPos(stagePtr, 0, 0, 0, 0, 0, SWP_NOACTIVATE | SWP_HIDEWINDOW | SWP_NOSIZE | SWP_NOMOVE);
+        w32.SetWindowPos(stagePtr, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOACTIVATE | SWP_HIDEWINDOW | SWP_NOSIZE | SWP_NOMOVE);
       }
     }
 
-    return { ...res, boundCount, poolSize: pool.length };
+    return { ...res, boundCount, poolSize: pool.length, targets };
   }
 
   async restoreAndStop() {
-    for (const h of Array.from(this.originalExStyles.keys())) {
-      this.restoreWindow(h);
-    }
+    this.styledStages.clear();
     return { ok: true };
   }
 }
