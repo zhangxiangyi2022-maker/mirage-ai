@@ -201,6 +201,7 @@ export class Win32Bridge {
               windows.push({
                 hwnd: hBig.toString(),
                 rawHwnd: hwndVal,
+                pid,
                 hwndAbove: prevRealWindow,
                 appId,
                 processName: procName,

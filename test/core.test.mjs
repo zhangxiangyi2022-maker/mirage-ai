@@ -41,6 +41,9 @@ test('CdpInjector discovers 8 desktop AI/IDE targets incl. MSIX Claude & Codex',
   }
   const script = cdp.buildScript(BUILTIN_PRESETS[0], DEFAULT_SETTINGS, { url: 'http://127.0.0.1:9999/wp.mp4', kind: 'video' });
   assert.ok(script.includes('mirageai-wp-host'));
+  assert.ok(script.includes('rgba(28, 28, 26, 0.95)'));
+  assert.ok(script.includes('form:has(textarea)'));
+  assert.ok(!script.includes('domainBurst'));
 });
 
 test('Win32Bridge native zero-PowerShell koffi FFI scans Windows & supports Multi-Stage Pool', async () => {

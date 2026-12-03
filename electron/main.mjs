@@ -1,4 +1,4 @@
-import { app, BrowserWindow, ipcMain, Tray, Menu, globalShortcut, dialog, nativeImage, screen } from 'electron';
+import { app, BrowserWindow, ipcMain, Tray, Menu, globalShortcut, dialog, nativeImage } from 'electron';
 import path from 'node:path';
 import fs from 'node:fs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -37,14 +37,13 @@ function resolveIconPath(preferIco = false) {
   return candidates.find((p) => fs.existsSync(p)) || '';
 }
 
-const STAGE_POOL_SIZE = 3;
-
 let settings = loadSettings();
 let mainWindow = null;
-let stagePool = [];
 let tray = null;
 let isQuitting = false;
-let loopTimer = null;
+let cachedThemes = null;
+let saveTimer = null;
+let injectTimer = null;
 
 const wallpaperServer = new WallpaperServer();
 const cdpInjector = new CdpInjector(wallpaperServer);
@@ -56,11 +55,6 @@ function resolveAppUrl(query = '') {
   const indexHtml = path.join(ROOT_DIR, 'dist', 'index.html');
   return `${pathToFileURL(indexHtml).href}${query}`;
 }
-
-let cachedThemes = null;
-let cachedApps = null;
-let lastAppsScanAt = 0;
-let saveTimer = null;
 
 function persistSettings(nextObj) {
   settings = nextObj;
@@ -76,68 +70,42 @@ function persistSettings(nextObj) {
 function getAllThemes(forceRescan = false) {
   if (!cachedThemes || forceRescan) {
     cachedThemes = wallpaperServer.discoverAllThemes(settings.customMediaPaths || []);
+    // Default to first real wallpaper if activeThemeId is missing or legacy procedural preset
+    if (
+      cachedThemes.length > 1 &&
+      (!settings.activeThemeId ||
+        (settings.activeThemeId.startsWith('preset:') && settings.activeThemeId !== 'preset:clean-paper'))
+    ) {
+      settings.activeThemeId = cachedThemes[1].id;
+    }
   }
   return cachedThemes;
 }
 
 function getActiveTheme(themes = []) {
-  return themes.find((t) => t.id === settings.activeThemeId) || themes[0];
+  return themes.find((t) => t.id === settings.activeThemeId) || themes[1] || themes[0];
 }
 
 function broadcastState(extra = {}) {
-  const payload = { settings, ...extra };
-  for (const w of [mainWindow, ...stagePool]) {
-    if (w && !w.isDestroyed()) {
-      w.webContents.send('mirage:state', payload);
-    }
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('mirage:state', { settings, ...extra });
   }
 }
 
-function ensureStagePool(neededCount = 0) {
-  stagePool = stagePool.filter((w) => w && !w.isDestroyed());
-  const target = Math.min(STAGE_POOL_SIZE, Math.max(0, neededCount));
-  while (stagePool.length < target) {
-    const slot = stagePool.length;
-    const sw = new BrowserWindow({
-      width: 960,
-      height: 680,
-      x: 0,
-      y: 0,
-      frame: false,
-      transparent: true,
-      skipTaskbar: true,
-      focusable: false,
-      hasShadow: false,
-      show: false,
-      webPreferences: {
-        preload: PRELOAD_PATH,
-        contextIsolation: true,
-        nodeIntegration: false,
-      },
-    });
-    sw.setIgnoreMouseEvents(true, { forward: true });
-    sw.loadURL(resolveAppUrl(`?window=stage&slot=${slot}`));
-    sw.webContents.on('did-finish-load', () => {
-      if (!sw.isDestroyed()) {
-        sw.webContents.send('mirage:state', { settings, themes: getAllThemes(false) });
-      }
-    });
-    stagePool.push(sw);
-  }
-  return stagePool;
-}
-
-function getStageHwndStrings() {
-  const out = [];
-  for (const sw of stagePool) {
-    if (!sw || sw.isDestroyed()) continue;
+function scheduleLiveCdpSync() {
+  if (injectTimer) clearTimeout(injectTimer);
+  injectTimer = setTimeout(async () => {
     try {
-      const buf = sw.getNativeWindowHandle();
-      if (buf.length >= 8) out.push(buf.readBigInt64LE(0).toString());
-      else if (buf.length >= 4) out.push(String(buf.readInt32LE(0)));
+      if (settings.bossKeyHidden || settings.overlayEnabled === false) {
+        await cdpInjector.revertAll(settings.customPaths || {});
+      } else {
+        const themes = getAllThemes(false);
+        const active = getActiveTheme(themes);
+        const liveWins = win32Bridge.available ? win32Bridge.scan([]).windows : [];
+        await cdpInjector.injectAll(active, settings, 'all', liveWins);
+      }
     } catch {}
-  }
-  return out;
+  }, 110);
 }
 
 function createMainWindow() {
@@ -149,12 +117,12 @@ function createMainWindow() {
   }
   const winIcon = resolveIconPath(process.platform === 'win32');
   mainWindow = new BrowserWindow({
-    width: 1180,
-    height: 760,
-    minWidth: 920,
-    minHeight: 620,
+    width: 1120,
+    height: 740,
+    minWidth: 880,
+    minHeight: 600,
     frame: false,
-    backgroundColor: settings.theme === 'frosted' ? '#F7F5F0' : '#151514',
+    backgroundColor: settings.theme === 'dark' ? '#151514' : '#F7F5F0',
     icon: winIcon || undefined,
     show: false,
     webPreferences: {
@@ -182,80 +150,6 @@ function createMainWindow() {
   return mainWindow;
 }
 
-async function runCompositorTick() {
-  if (!win32Bridge.available) return;
-  const active = Boolean(settings.overlayEnabled) && !Boolean(settings.bossKeyHidden);
-
-  // Fullscreen screen-wide veil mode (works even when zero AI apps are open!)
-  if (active && settings.scopeMode === 'screen') {
-    ensureStagePool(1);
-    const sw = stagePool[0];
-    if (sw && !sw.isDestroyed()) {
-      const wa = screen.getPrimaryDisplay().workArea;
-      sw.setIgnoreMouseEvents(true, { forward: true });
-      if (!sw.isVisible()) sw.showInactive();
-      const stageHwnds = getStageHwndStrings();
-      const ptr = Number(stageHwnds[0] || 0);
-      if (ptr && win32Bridge.w32) {
-        win32Bridge.ensureClickThroughStageStyle(ptr);
-        const mainBuf = mainWindow && !mainWindow.isDestroyed() ? mainWindow.getNativeWindowHandle() : null;
-        const mainPtr = mainBuf ? (mainBuf.length >= 8 ? Number(mainBuf.readBigInt64LE(0)) : mainBuf.readInt32LE(0)) : 0;
-        const mainFocused = mainWindow && !mainWindow.isDestroyed() && mainWindow.isFocused();
-        if (mainFocused && mainPtr) {
-          win32Bridge.w32.SetWindowPos(ptr, -2, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010);
-          win32Bridge.w32.SetWindowPos(ptr, mainPtr, wa.x, wa.y, wa.width, wa.height, 0x0010 | 0x0040);
-        } else {
-          win32Bridge.w32.SetWindowPos(ptr, -1, wa.x, wa.y, wa.width, wa.height, 0x0010 | 0x0040);
-        }
-      }
-    }
-    for (let i = 1; i < stagePool.length; i++) {
-      if (stagePool[i] && !stagePool[i].isDestroyed() && stagePool[i].isVisible()) stagePool[i].hide();
-    }
-    return;
-  }
-
-  const enabledApps = Object.entries(settings.enabledAppIds || {})
-    .filter(([, v]) => Boolean(v))
-    .map(([k]) => k);
-
-  if (!active) {
-    for (const sw of stagePool) {
-      if (sw && !sw.isDestroyed() && sw.isVisible()) sw.hide();
-    }
-    return;
-  }
-
-  const pre = win32Bridge.scan(getStageHwndStrings());
-  const matchCount = (pre.windows || []).filter((w) => enabledApps.includes(w.appId)).length;
-  if (matchCount === 0) {
-    for (const sw of stagePool) {
-      if (sw && !sw.isDestroyed() && sw.isVisible()) sw.hide();
-    }
-    return;
-  }
-
-  const needed = Math.min(STAGE_POOL_SIZE, matchCount);
-  ensureStagePool(needed);
-  for (let i = 0; i < stagePool.length; i++) {
-    const sw = stagePool[i];
-    if (!sw || sw.isDestroyed()) continue;
-    sw.setIgnoreMouseEvents(true, { forward: true });
-    if (i < needed) {
-      if (!sw.isVisible()) sw.showInactive(); // Wake Chromium GPU SwapChain!
-    } else if (sw.isVisible()) {
-      sw.hide();
-    }
-  }
-
-  await win32Bridge.tick({
-    stageHwnds: getStageHwndStrings().slice(0, needed),
-    enabled: true,
-    bossHidden: false,
-    enabledApps,
-  });
-}
-
 async function activateLocalMediaFile(filePath) {
   if (!filePath || !fs.existsSync(filePath)) return '';
   const resolved = path.resolve(filePath);
@@ -271,17 +165,22 @@ async function activateLocalMediaFile(filePath) {
   await wallpaperServer.start();
   wallpaperServer.setActiveFile(resolved);
   const themes = getAllThemes(true);
-  await runCompositorTick();
-  broadcastState({ themes, triggerBurst: true });
+  broadcastState({ themes });
+  scheduleLiveCdpSync();
   return resolved;
 }
 
 function setupTrayAndShortcuts() {
   try {
     globalShortcut.register('Alt+Q', async () => {
-      settings = saveSettings({ ...settings, bossKeyHidden: !settings.bossKeyHidden });
-      await runCompositorTick();
-      broadcastState({ bossToast: settings.bossKeyHidden ? '老板键触发：全部桌面端已秒还原' : '已恢复 MirageAI 透视皮肤' });
+      const nextBoss = !settings.bossKeyHidden;
+      settings = saveSettings({ ...settings, bossKeyHidden: nextBoss });
+      if (nextBoss) {
+        await cdpInjector.revertAll(settings.customPaths || {});
+      } else {
+        scheduleLiveCdpSync();
+      }
+      broadcastState({ bossToast: nextBoss ? '已隐藏全部底层背景 (Alt+Q 恢复)' : '已恢复底层背景' });
     });
   } catch {}
 
@@ -289,24 +188,25 @@ function setupTrayAndShortcuts() {
     const iconPath = resolveIconPath(false);
     const img = iconPath ? nativeImage.createFromPath(iconPath) : nativeImage.createEmpty();
     tray = new Tray(img);
-    tray.setToolTip('MirageAI v2.0 — 桌面 AI 动态壁纸引擎 (Alt+Q 老板键)');
+    tray.setToolTip('MirageAI — 底层背景管理 (Alt+Q 快速开关)');
     tray.setContextMenu(
       Menu.buildFromTemplate([
-        { label: '打开 MirageAI 控制台', click: () => createMainWindow() },
+        { label: '打开主面板', click: () => createMainWindow() },
         {
-          label: '老板键：一键隐身/恢复 (Alt+Q)',
+          label: '暂停 / 恢复背景 (Alt+Q)',
           click: async () => {
-            settings = saveSettings({ ...settings, bossKeyHidden: !settings.bossKeyHidden });
-            await runCompositorTick();
+            const nextBoss = !settings.bossKeyHidden;
+            settings = saveSettings({ ...settings, bossKeyHidden: nextBoss });
+            if (nextBoss) await cdpInjector.revertAll(settings.customPaths || {});
+            else scheduleLiveCdpSync();
             broadcastState();
           },
         },
         { type: 'separator' },
         {
-          label: '还原全部并退出 MirageAI',
+          label: '还原全部并退出',
           click: async () => {
             isQuitting = true;
-            await win32Bridge.restoreAndStop();
             await cdpInjector.revertAll(settings.customPaths || {});
             app.quit();
           },
@@ -323,13 +223,9 @@ function setupIpc() {
     const themes = getAllThemes(Boolean(forceRefresh));
     const active = getActiveTheme(themes);
     wallpaperServer.setActiveFile(active?.filePath || '');
-    const now = Date.now();
-    const liveRes = win32Bridge.available ? win32Bridge.scan(getStageHwndStrings()) : { windows: [] };
-    if (!cachedApps || forceRefresh || now - lastAppsScanAt > 18000) {
-      cachedApps = await cdpInjector.scanApps(settings.customPaths || {}, liveRes.windows || []);
-      lastAppsScanAt = now;
-    }
-    return { settings, themes, apps: cachedApps, liveWindows: liveRes.windows || [], stagePoolSize: STAGE_POOL_SIZE };
+    const liveWins = win32Bridge.available ? win32Bridge.scan([]).windows : [];
+    const apps = await cdpInjector.scanApps(settings.customPaths || {}, liveWins);
+    return { settings, themes, apps, liveWindows: liveWins };
   });
 
   ipcMain.handle('mirage:updateSettings', async (_ev, patch) => {
@@ -344,41 +240,45 @@ function setupIpc() {
       customPaths: { ...settings.customPaths, ...(patch?.customPaths || {}) },
     });
     if (prevThemeMode !== settings.theme && mainWindow && !mainWindow.isDestroyed()) {
-      mainWindow.setBackgroundColor(settings.theme === 'frosted' ? '#F7F5F0' : '#151514');
+      mainWindow.setBackgroundColor(settings.theme === 'dark' ? '#151514' : '#F7F5F0');
     }
     if (prevTheme !== settings.activeThemeId) {
       const themes = getAllThemes(false);
       const active = getActiveTheme(themes);
       wallpaperServer.setActiveFile(active?.filePath || '');
-      broadcastState({ themes, triggerBurst: Boolean(settings.domainBurstEnabled) });
+      broadcastState({ themes });
     } else {
       broadcastState();
     }
-    runCompositorTick().catch(() => {});
+    scheduleLiveCdpSync();
     return settings;
   });
 
-  ipcMain.handle('mirage:triggerBurst', () => {
-    broadcastState({ triggerBurst: true });
-    return true;
+  ipcMain.handle('mirage:triggerBurst', () => true);
+
+  ipcMain.handle('mirage:launchApp', async (_ev, { appId, withCdp }) => {
+    const liveWins = win32Bridge.available ? win32Bridge.scan([]).windows : [];
+    const launchRes = await cdpInjector.launchApp(appId, settings.customPaths || {}, withCdp !== false, liveWins);
+    if (launchRes.ok && launchRes.cdpReady) {
+      const themes = getAllThemes(false);
+      const active = getActiveTheme(themes);
+      await cdpInjector.injectAll(active, settings, appId, liveWins);
+    }
+    return launchRes;
   });
 
-  ipcMain.handle('mirage:launchApp', (_ev, { appId, withCdp }) =>
-    cdpInjector.launchApp(appId, settings.customPaths || {}, withCdp !== false)
-  );
-
   ipcMain.handle('mirage:injectCdp', async (_ev, appId = 'all') => {
-    const themes = getAllThemes();
+    const themes = getAllThemes(false);
     const active = getActiveTheme(themes);
-    return cdpInjector.injectAll(active, settings, appId);
+    const liveWins = win32Bridge.available ? win32Bridge.scan([]).windows : [];
+    return cdpInjector.injectAll(active, settings, appId, liveWins);
   });
 
   ipcMain.handle('mirage:revertAll', async () => {
-    await win32Bridge.restoreAndStop();
     const cdpRes = await cdpInjector.revertAll(settings.customPaths || {});
     settings = saveSettings({ ...settings, overlayEnabled: false });
     broadcastState();
-    return { ok: true, message: `已还原桌面透视与 ${cdpRes.count || 0} 个 CDP 窗口` };
+    return { ok: true, message: cdpRes.count > 0 ? `已还原 ${cdpRes.count} 个窗口的原版背景` : '已还原默认外观' };
   });
 
   ipcMain.handle('mirage:pickMedia', async () => {
@@ -439,18 +339,12 @@ if (!gotSingleLock) {
     await wallpaperServer.start();
     setupIpc();
     createMainWindow();
-    ensureStagePool(0);
     setupTrayAndShortcuts();
-    loopTimer = setInterval(() => {
-      runCompositorTick().catch(() => {});
-    }, 250);
   });
 }
 
 app.on('before-quit', async () => {
   isQuitting = true;
-  if (loopTimer) clearInterval(loopTimer);
   globalShortcut.unregisterAll();
-  await win32Bridge.restoreAndStop();
   wallpaperServer.stop();
 });

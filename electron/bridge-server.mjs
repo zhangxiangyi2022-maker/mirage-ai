@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { loadSettings, saveSettings } from './services/settings-store.mjs';
 import { WallpaperServer } from './services/wallpaper-server.mjs';
 import { CdpInjector } from './services/cdp-injector.mjs';
+import { Win32Bridge } from './services/win32-bridge.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DIST_DIR = path.resolve(__dirname, '..', 'dist');
@@ -14,6 +15,7 @@ let settings = loadSettings();
 const sseClients = new Set();
 const wallpaperServer = new WallpaperServer();
 const cdpInjector = new CdpInjector(wallpaperServer);
+const win32Bridge = new Win32Bridge();
 
 await wallpaperServer.start();
 
@@ -61,19 +63,34 @@ const server = http.createServer(async (req, res) => {
 
   if (p === '/api/state') {
     const themes = wallpaperServer.discoverAllThemes(settings.customMediaPaths || []);
-    const apps = await cdpInjector.scanApps(settings.customPaths || {}, []);
-    return sendJson(res, { settings, themes, apps, liveWindows: [], stagePoolSize: 3 });
+    if (
+      themes.length > 1 &&
+      (!settings.activeThemeId ||
+        (settings.activeThemeId.startsWith('preset:') && settings.activeThemeId !== 'preset:clean-paper') ||
+        !themes.some((t) => t.id === settings.activeThemeId))
+    ) {
+      settings = saveSettings({ ...settings, activeThemeId: themes[1].id });
+    }
+    const active = themes.find((t) => t.id === settings.activeThemeId) || themes[1] || themes[0];
+    wallpaperServer.setActiveFile(active?.filePath || '');
+    const liveWins = win32Bridge.available ? win32Bridge.scan([]).windows : [];
+    const apps = await cdpInjector.scanApps(settings.customPaths || {}, liveWins);
+    return sendJson(res, { settings, themes, apps, liveWindows: liveWins });
   }
   if (p === '/api/settings' && req.method === 'POST') {
     const patch = await readJson(req);
+    const autoWake = patch?.activeThemeId ? { overlayEnabled: true, bossKeyHidden: false } : {};
     settings = saveSettings({
       ...settings,
+      ...autoWake,
       ...patch,
       enabledAppIds: { ...settings.enabledAppIds, ...(patch?.enabledAppIds || {}) },
       customPaths: { ...settings.customPaths, ...(patch?.customPaths || {}) },
     });
     const themes = wallpaperServer.discoverAllThemes(settings.customMediaPaths || []);
-    broadcast({ settings, themes, triggerBurst: Boolean(settings.domainBurstEnabled) });
+    const active = themes.find((t) => t.id === settings.activeThemeId) || themes[1] || themes[0];
+    wallpaperServer.setActiveFile(active?.filePath || '');
+    broadcast({ settings, themes });
     return sendJson(res, settings);
   }
   if (p === '/api/import-media' && req.method === 'POST') {

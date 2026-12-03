@@ -7,17 +7,12 @@ const SETTINGS_FILE = path.join(DATA_DIR, 'settings-v2.json');
 
 export const DEFAULT_SETTINGS = {
   theme: 'frosted', // 'frosted' (暖白纸感) | 'dark' (哑光墨黑)
-  scopeMode: 'ai', // 'ai' (贴合 AI 窗口) | 'screen' (全屏覆盖)
+  previewAppDark: true, // Preview target app in dark or light mode
   overlayEnabled: true,
   bossKeyHidden: false,
-  activeThemeId: 'preset:claude-amber',
-  veilPct: 28, // 8..65 (壁纸显影浓度，越大越清晰)
-  clientOpacityPct: 72,
-  stageDimPct: 10, // 0..60
-  wallpaperBlur: 0, // 0..20
-  glassBlur: 16, // 0..36
-  domainBurstEnabled: true,
-  autoAccentBorder: true,
+  activeThemeId: '',
+  bgStrengthPct: 15, // 5..38 — restrained, whisper-quiet under-DOM background
+  wallpaperBlur: 2, // 0..16
   videoMuted: true,
   pauseOnBlur: true,
   enabledAppIds: {
@@ -28,20 +23,20 @@ export const DEFAULT_SETTINGS = {
     windsurf: true,
     trae: true,
     vscode: true,
-    terminal: true,
-    gemini: true,
-    deepseek: true,
   },
   customPaths: {},
+  customMediaPaths: [],
 };
 
 export function loadSettings() {
   try {
     if (fs.existsSync(SETTINGS_FILE)) {
       const raw = JSON.parse(fs.readFileSync(SETTINGS_FILE, 'utf8'));
+      const strength = Math.max(5, Math.min(38, Number(raw.bgStrengthPct ?? 15)));
       return {
         ...DEFAULT_SETTINGS,
         ...raw,
+        bgStrengthPct: strength,
         enabledAppIds: { ...DEFAULT_SETTINGS.enabledAppIds, ...(raw.enabledAppIds || {}) },
         customPaths: { ...DEFAULT_SETTINGS.customPaths, ...(raw.customPaths || {}) },
       };

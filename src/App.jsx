@@ -1,8 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import StageBackdrop from './components/StageBackdrop.jsx';
 import {
-  Eye,
-  EyeOff,
   Film,
   Image as ImageIcon,
   FolderOpen,
@@ -13,8 +11,8 @@ import {
   Square,
   X,
   Plus,
-  Sparkles,
   RefreshCw,
+  Ban,
 } from 'lucide-react';
 
 const SHORT_NAMES = {
@@ -25,28 +23,22 @@ const SHORT_NAMES = {
   windsurf: 'Windsurf',
   trae: 'Trae',
   vscode: 'VS Code',
-  terminal: 'Windows Terminal',
 };
 
 export default function App() {
-  const isStage = new URLSearchParams(window.location.search).get('window') === 'stage';
-
   const [themes, setThemes] = useState([]);
   const [apps, setApps] = useState([]);
+  const [connectingId, setConnectingId] = useState('');
   const [settings, setSettings] = useState({
     theme: 'frosted',
+    previewAppDark: true,
     overlayEnabled: true,
     bossKeyHidden: false,
-    activeThemeId: 'preset:claude-amber',
-    clientOpacityPct: 86,
-    stageDimPct: 28,
-    wallpaperBlur: 0,
-    glassBlur: 16,
-    domainBurstEnabled: true,
-    autoAccentBorder: true,
+    activeThemeId: '',
+    bgStrengthPct: 15,
+    wallpaperBlur: 2,
     enabledAppIds: {},
   });
-  const [burstSeq, setBurstSeq] = useState(0);
   const [toast, setToast] = useState('');
   const [draggingMedia, setDraggingMedia] = useState(false);
   const [showUninstalled, setShowUninstalled] = useState(false);
@@ -56,7 +48,7 @@ export default function App() {
   const showToast = (msg) => {
     if (!msg) return;
     setToast(msg);
-    setTimeout(() => setToast((c) => (c === msg ? '' : c)), 2400);
+    setTimeout(() => setToast((c) => (c === msg ? '' : c)), 2600);
   };
 
   const refreshState = async (force = false) => {
@@ -64,24 +56,17 @@ export default function App() {
     if (!res) return;
     if (res.settings) setSettings((prev) => ({ ...prev, ...res.settings }));
     if (Array.isArray(res.themes)) setThemes(res.themes);
-    if (Array.isArray(res.apps)) setApps(res.apps);
+    if (Array.isArray(res.apps)) setApps((res.apps || []).filter((a) => a.supportsCdp !== false));
   };
 
   useEffect(() => {
     refreshState(false);
-    const onFocus = () => {
-      if (!isStage) refreshState(false);
-    };
+    const onFocus = () => refreshState(false);
     window.addEventListener('focus', onFocus);
 
     const off = window.mirage?.onState?.((payload) => {
-      if (payload.settings) {
-        setSettings((prev) => ({ ...prev, ...payload.settings }));
-      }
-      if (Array.isArray(payload.themes)) {
-        setThemes(payload.themes);
-      }
-      if (payload.triggerBurst) setBurstSeq((s) => s + 1);
+      if (payload.settings) setSettings((prev) => ({ ...prev, ...payload.settings }));
+      if (Array.isArray(payload.themes)) setThemes(payload.themes);
       if (payload.bossToast) showToast(payload.bossToast);
     });
 
@@ -89,45 +74,24 @@ export default function App() {
       window.removeEventListener('focus', onFocus);
       if (off) off();
     };
-  }, [isStage]);
+  }, []);
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', settings.theme || 'frosted');
-    if (isStage) {
-      document.title = 'MirageAI Stage Backdrop';
-    }
-  }, [settings.theme, isStage]);
+  }, [settings.theme]);
 
   const activeTheme =
     themes.find((t) => t.id === settings.activeThemeId) ||
+    themes[1] ||
     themes[0] || {
-      id: 'preset:claude-amber',
-      title: '暖琥珀·晨光微尘',
-      accentHex: '#D97757',
-      secondaryHex: '#EAB308',
-      canvasBg: '#191613',
+      id: 'preset:clean-paper',
+      title: '无背景图',
+      kind: 'none',
     };
 
-  if (isStage) {
-    return <StageBackdrop isStage={true} theme={activeTheme} settings={settings} burstSeq={burstSeq} />;
-  }
-
-  // Zero-lag optimistic update + 45ms debounced IPC flush for silky 120fps slider dragging
   const updateSettings = (patch, immediate = false) => {
-    setSettings((prev) => ({
-      ...prev,
-      ...patch,
-      enabledAppIds: patch.enabledAppIds ? { ...prev.enabledAppIds, ...patch.enabledAppIds } : prev.enabledAppIds,
-    }));
-
-    pendingPatchRef.current = {
-      ...pendingPatchRef.current,
-      ...patch,
-      ...(patch.enabledAppIds
-        ? { enabledAppIds: { ...(pendingPatchRef.current.enabledAppIds || {}), ...patch.enabledAppIds } }
-        : {}),
-    };
-
+    setSettings((prev) => ({ ...prev, ...patch }));
+    pendingPatchRef.current = { ...pendingPatchRef.current, ...patch };
     if (ipcTimerRef.current) clearTimeout(ipcTimerRef.current);
     if (immediate) {
       const toSend = pendingPatchRef.current;
@@ -138,23 +102,23 @@ export default function App() {
         const toSend = pendingPatchRef.current;
         pendingPatchRef.current = {};
         window.mirage?.updateSettings?.(toSend);
-      }, 45);
+      }, 50);
     }
   };
 
   const handleSelectTheme = (t) => {
     updateSettings({ activeThemeId: t.id, overlayEnabled: true, bossKeyHidden: false }, true);
-    setBurstSeq((s) => s + 1);
   };
 
-  const handleToggleApp = (appId) => {
-    const cur = settings.enabledAppIds?.[appId] !== false;
-    updateSettings({ enabledAppIds: { [appId]: !cur } }, true);
-  };
-
-  const handleInjectAllCdp = async () => {
-    const res = await window.mirage?.injectCdp?.('all');
-    if (res?.message) showToast(res.message);
+  const handleConnectApp = async (app) => {
+    setConnectingId(app.id);
+    try {
+      const res = await window.mirage?.launchApp?.(app.id, true);
+      if (res?.message) showToast(res.message);
+      await refreshState(true);
+    } finally {
+      setConnectingId('');
+    }
   };
 
   const handleRevertAll = async () => {
@@ -167,7 +131,6 @@ export default function App() {
     const picked = await window.mirage?.pickMedia?.();
     if (picked) {
       showToast(`已载入 ${picked.split(/[\\/]/).pop()}`);
-      setBurstSeq((s) => s + 1);
       refreshState(true);
     }
   };
@@ -190,8 +153,7 @@ export default function App() {
       saved = await window.mirage.importDroppedFile(file);
     }
     if (saved) {
-      showToast(`已切换壁纸: ${file.name}`);
-      setBurstSeq((s) => s + 1);
+      showToast(`已切换背景: ${file.name}`);
       refreshState(true);
     }
   };
@@ -208,6 +170,7 @@ export default function App() {
   const installedApps = apps.filter((a) => a.installed);
   const uninstalledApps = apps.filter((a) => !a.installed);
   const visibleApps = showUninstalled ? apps : installedApps;
+  const connectedCount = installedApps.filter((a) => a.cdpReady).length;
 
   return (
     <div
@@ -222,7 +185,7 @@ export default function App() {
       style={{ background: 'var(--bg-canvas)', color: 'var(--fg-primary)' }}
       className="relative w-full h-full flex flex-col overflow-hidden"
     >
-      {/* Minimalist Top Bar */}
+      {/* Ultra-Clean Top Bar */}
       <header
         style={{ borderColor: 'var(--border-subtle)' }}
         className="drag-region h-12 px-6 border-b flex items-center justify-between shrink-0"
@@ -233,63 +196,32 @@ export default function App() {
         </div>
 
         <div className="no-drag flex items-center gap-2">
-          <div
-            style={{ background: 'var(--bg-pill)' }}
-            className="p-0.5 rounded-md flex items-center text-xs"
+          <button
+            onClick={handleRevertAll}
+            style={{ color: 'var(--fg-secondary)' }}
+            className="px-2.5 py-1 rounded-md text-xs hover:bg-black/5 dark:hover:bg-white/5 flex items-center gap-1 transition cursor-pointer"
           >
-            <button
-              onClick={() => updateSettings({ scopeMode: 'ai', overlayEnabled: true, bossKeyHidden: false }, true)}
-              style={{
-                background: (settings.scopeMode || 'ai') === 'ai' ? 'var(--bg-surface)' : 'transparent',
-                color: (settings.scopeMode || 'ai') === 'ai' ? 'var(--fg-primary)' : 'var(--fg-muted)',
-              }}
-              className="px-2.5 py-0.5 rounded font-medium transition cursor-pointer"
-              title="自动贴合 Antigravity / Claude / Codex 等窗口"
-            >
-              贴合 AI 窗
-            </button>
-            <button
-              onClick={() => updateSettings({ scopeMode: 'screen', overlayEnabled: true, bossKeyHidden: false }, true)}
-              style={{
-                background: settings.scopeMode === 'screen' ? 'var(--bg-surface)' : 'transparent',
-                color: settings.scopeMode === 'screen' ? 'var(--fg-primary)' : 'var(--fg-muted)',
-              }}
-              className="px-2.5 py-0.5 rounded font-medium transition cursor-pointer"
-              title="全屏覆盖鼠标穿透动态壁纸"
-            >
-              全屏透视
-            </button>
-          </div>
+            <RotateCcw className="w-3 h-3" />
+            还原原版
+          </button>
 
           <button
             onClick={() => updateSettings({ bossKeyHidden: !settings.bossKeyHidden }, true)}
             style={{
-              background: settings.bossKeyHidden ? 'var(--accent-warm)' : 'transparent',
-              color: settings.bossKeyHidden ? '#fff' : 'var(--fg-secondary)',
+              background: settings.bossKeyHidden ? 'var(--btn-ink-bg)' : 'var(--bg-pill)',
+              color: settings.bossKeyHidden ? 'var(--btn-ink-fg)' : 'var(--fg-primary)',
             }}
-            className="px-2.5 py-1 rounded-md text-xs font-medium hover:bg-black/5 dark:hover:bg-white/5 transition cursor-pointer"
-            title="全局快捷键 Alt + Q"
+            className="px-3 py-1 rounded-md text-xs font-medium transition cursor-pointer"
+            title="快捷键 Alt + Q"
           >
-            {settings.bossKeyHidden ? '隐身中 · Alt+Q' : '隐身 Alt+Q'}
-          </button>
-
-          <button
-            onClick={() => updateSettings({ overlayEnabled: !settings.overlayEnabled, bossKeyHidden: false }, true)}
-            style={{
-              background: settings.overlayEnabled ? 'var(--btn-ink-bg)' : 'var(--bg-pill)',
-              color: settings.overlayEnabled ? 'var(--btn-ink-fg)' : 'var(--fg-secondary)',
-            }}
-            className="px-3 py-1 rounded-md text-xs font-medium flex items-center gap-1.5 transition cursor-pointer"
-          >
-            {settings.overlayEnabled ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
-            {settings.overlayEnabled ? '透视已开启' : '透视已暂停'}
+            {settings.bossKeyHidden ? '已暂停 · Alt+Q 恢复' : '暂停 Alt+Q'}
           </button>
 
           <button
             onClick={() => updateSettings({ theme: isFrosted ? 'dark' : 'frosted' }, true)}
             style={{ color: 'var(--fg-secondary)' }}
             className="w-7 h-7 rounded-md flex items-center justify-center hover:bg-black/5 dark:hover:bg-white/10 transition cursor-pointer"
-            title={isFrosted ? '切换为哑光墨黑' : '切换为暖白纸感'}
+            title={isFrosted ? '切换面板为哑光墨黑' : '切换面板为暖白纸感'}
           >
             {isFrosted ? <Moon className="w-3.5 h-3.5" /> : <Sun className="w-3.5 h-3.5" />}
           </button>
@@ -323,113 +255,59 @@ export default function App() {
         </div>
       </header>
 
-      {/* Generous Whitespace Editorial Body — No Nested Card Boxes */}
+      {/* Calm, Restrained Body */}
       <main className="flex-1 overflow-y-auto">
         <div className="max-w-5xl mx-auto px-8 py-7 flex flex-col gap-8">
-          {/* Section 1: Stage Preview & Tactile Controls */}
-          <section className="grid grid-cols-1 md:grid-cols-[1.25fr_1fr] gap-8 items-center">
-            <div className="relative h-52 rounded-xl overflow-hidden shadow-sm">
-              <StageBackdrop isStage={false} theme={activeTheme} settings={settings} burstSeq={burstSeq} />
-              <div className="absolute inset-x-0 bottom-0 px-4 py-2.5 bg-gradient-to-t from-black/80 via-black/35 to-transparent flex items-center justify-between gap-3 text-white pointer-events-none">
-                <span className="text-xs font-medium truncate">{activeTheme.title}</span>
-                <span className="text-[11px] font-mono text-white/75 shrink-0 whitespace-nowrap">
-                  显影 {settings.veilPct ?? (100 - (settings.clientOpacityPct ?? 72))}% · Alt+Q 隐身
-                </span>
-              </div>
+          {/* Section 1: Real Under-DOM Code/Text Contrast Preview + Only 2 Sliders */}
+          <section className="grid grid-cols-1 md:grid-cols-[1.3fr_1fr] gap-8 items-center">
+            <div className="relative h-52">
+              <StageBackdrop theme={activeTheme} settings={settings} />
+              <button
+                onClick={() => updateSettings({ previewAppDark: !settings.previewAppDark }, true)}
+                style={{ background: 'rgba(24,24,22,0.65)' }}
+                className="absolute top-3 right-3 z-20 px-2 py-0.5 rounded text-[10px] text-white/85 hover:text-white cursor-pointer"
+              >
+                {settings.previewAppDark !== false ? '深色宿主预览' : '浅色宿主预览'}
+              </button>
             </div>
 
-            <div className="flex flex-col gap-5">
+            <div className="flex flex-col gap-6">
               <div className="flex items-center justify-between">
-                <span className="text-[13px] font-semibold">透视调节</span>
-                <div className="flex items-center gap-2">
-                  <button
-                    onClick={handleRevertAll}
-                    style={{ color: 'var(--fg-secondary)' }}
-                    className="px-2.5 py-1 rounded-md text-xs hover:bg-black/5 dark:hover:bg-white/5 flex items-center gap-1 transition cursor-pointer"
-                  >
-                    <RotateCcw className="w-3 h-3" />
-                    还原默认
-                  </button>
-                  <button
-                    onClick={handleInjectAllCdp}
-                    style={{ background: 'var(--bg-pill)', color: 'var(--fg-primary)' }}
-                    className="px-2.5 py-1 rounded-md text-xs font-medium hover:opacity-80 transition cursor-pointer"
-                  >
-                    内嵌毛玻璃
-                  </button>
-                </div>
+                <span className="text-[13px] font-semibold">底层背景克制调节</span>
+                <span style={{ color: 'var(--fg-muted)' }} className="text-xs">
+                  文字与代码块保持实底
+                </span>
               </div>
 
-              <div className="flex flex-col gap-4 text-xs">
-                <label className="flex flex-col gap-2">
+              <div className="flex flex-col gap-5 text-xs">
+                <label className="flex flex-col gap-2.5">
                   <div className="flex justify-between">
-                    <span style={{ color: 'var(--fg-secondary)' }}>壁纸显影浓度</span>
-                    <span className="font-mono tabular-nums">
-                      {settings.veilPct ?? (100 - (settings.clientOpacityPct ?? 72))}%
-                    </span>
+                    <span style={{ color: 'var(--fg-secondary)' }}>底层背景显影度</span>
+                    <span className="font-mono tabular-nums">{settings.bgStrengthPct ?? 15}%</span>
                   </div>
                   <input
                     type="range"
-                    min="8"
-                    max="65"
-                    value={settings.veilPct ?? (100 - (settings.clientOpacityPct ?? 72))}
-                    onChange={(e) => {
-                      const v = Number(e.target.value);
-                      updateSettings({ veilPct: v, clientOpacityPct: 100 - v });
-                    }}
+                    min="5"
+                    max="38"
+                    value={settings.bgStrengthPct ?? 15}
+                    onChange={(e) => updateSettings({ bgStrengthPct: Number(e.target.value) })}
                     className="braun-slider"
                   />
                 </label>
 
-                <label className="flex flex-col gap-2">
+                <label className="flex flex-col gap-2.5">
                   <div className="flex justify-between">
-                    <span style={{ color: 'var(--fg-secondary)' }}>暗色柔化压暗</span>
-                    <span className="font-mono tabular-nums">{settings.stageDimPct ?? 10}%</span>
+                    <span style={{ color: 'var(--fg-secondary)' }}>背景轻微柔焦</span>
+                    <span className="font-mono tabular-nums">{settings.wallpaperBlur ?? 2}px</span>
                   </div>
                   <input
                     type="range"
                     min="0"
-                    max="60"
-                    value={settings.stageDimPct ?? 10}
-                    onChange={(e) => updateSettings({ stageDimPct: Number(e.target.value) })}
-                    className="braun-slider"
-                  />
-                </label>
-
-                <label className="flex flex-col gap-2">
-                  <div className="flex justify-between">
-                    <span style={{ color: 'var(--fg-secondary)' }}>壁纸景深柔焦</span>
-                    <span className="font-mono tabular-nums">{settings.wallpaperBlur ?? 0}px</span>
-                  </div>
-                  <input
-                    type="range"
-                    min="0"
-                    max="20"
-                    value={settings.wallpaperBlur ?? 0}
+                    max="16"
+                    value={settings.wallpaperBlur ?? 2}
                     onChange={(e) => updateSettings({ wallpaperBlur: Number(e.target.value) })}
                     className="braun-slider"
                   />
-                </label>
-              </div>
-
-              <div className="flex items-center gap-6 pt-1 text-xs" style={{ color: 'var(--fg-secondary)' }}>
-                <label className="flex items-center gap-2 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={settings.domainBurstEnabled !== false}
-                    onChange={(e) => updateSettings({ domainBurstEnabled: e.target.checked }, true)}
-                    className="accent-stone-800 cursor-pointer"
-                  />
-                  <span>切肤过渡光效</span>
-                </label>
-                <label className="flex items-center gap-2 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={settings.autoAccentBorder !== false}
-                    onChange={(e) => updateSettings({ autoAccentBorder: e.target.checked }, true)}
-                    className="accent-stone-800 cursor-pointer"
-                  />
-                  <span>壁纸主色细边</span>
                 </label>
               </div>
             </div>
@@ -437,78 +315,84 @@ export default function App() {
 
           <hr style={{ borderColor: 'var(--border-subtle)' }} className="border-0 border-t" />
 
-          {/* Section 2: Installed Desktop Clients (Uninstalled Hidden by Default!) */}
+          {/* Section 2: Target AI Apps — 1-Click Connect Under-DOM Channel */}
           <section className="flex flex-col gap-3.5">
             <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <span className="text-[13px] font-semibold">桌面应用</span>
+              <div className="flex items-center gap-2.5">
+                <span className="text-[13px] font-semibold">应用连接</span>
                 <span style={{ color: 'var(--fg-muted)' }} className="text-xs">
-                  {installedApps.length} 款已就绪
+                  {connectedCount > 0 ? `${connectedCount} 款已实时连入底层背景` : '点击「连接背景」自动开启底层背景层'}
                 </span>
               </div>
-              {uninstalledApps.length > 0 && (
+              <div className="flex items-center gap-3">
                 <button
-                  onClick={() => setShowUninstalled((v) => !v)}
+                  onClick={() => refreshState(true)}
                   style={{ color: 'var(--fg-muted)' }}
-                  className="text-xs hover:underline cursor-pointer"
+                  className="p-1 rounded hover:bg-black/5 dark:hover:bg-white/5 cursor-pointer"
+                  title="刷新连接状态"
                 >
-                  {showUninstalled ? '收起未安装应用' : `展开未安装 (${uninstalledApps.length})`}
+                  <RefreshCw className="w-3.5 h-3.5" />
                 </button>
-              )}
+                {uninstalledApps.length > 0 && (
+                  <button
+                    onClick={() => setShowUninstalled((v) => !v)}
+                    style={{ color: 'var(--fg-muted)' }}
+                    className="text-xs hover:underline cursor-pointer"
+                  >
+                    {showUninstalled ? '收起未安装' : `展开未安装 (${uninstalledApps.length})`}
+                  </button>
+                )}
+              </div>
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
               {visibleApps.map((app) => {
-                const enabled = settings.enabledAppIds?.[app.id] !== false;
                 const displayName = SHORT_NAMES[app.id] || app.name;
+                const isConnecting = connectingId === app.id;
                 return (
                   <div
                     key={app.id}
                     style={{
                       background: app.installed ? 'var(--bg-surface)' : 'transparent',
                       borderColor: 'var(--border-subtle)',
-                      opacity: app.installed ? 1 : 0.62,
+                      opacity: app.installed ? 1 : 0.6,
                     }}
                     className="h-12 px-3.5 rounded-lg border flex items-center justify-between gap-2"
                   >
-                    <div className="flex items-center gap-2.5 min-w-0">
+                    <div className="flex items-center gap-2 min-w-0">
                       <span
                         style={{
-                          background: app.running ? '#2e7d5b' : app.installed ? 'var(--fg-muted)' : 'var(--border-strong)',
+                          background: app.cdpReady ? '#2e7d5b' : app.installed ? 'var(--fg-muted)' : 'var(--border-strong)',
                         }}
                         className="w-1.5 h-1.5 rounded-full shrink-0"
                       />
                       <span className="text-xs font-medium truncate">{displayName}</span>
-                      {app.running && (
-                        <span style={{ color: 'var(--fg-muted)' }} className="text-[11px] shrink-0">
-                          运行中
+                      {app.cdpReady && (
+                        <span style={{ color: '#2e7d5b' }} className="text-[11px] shrink-0">
+                          已连接
                         </span>
                       )}
                     </div>
 
                     <div className="flex items-center gap-1.5 shrink-0">
-                      {app.installed ? (
-                        <>
-                          {!app.running && (
-                            <button
-                              onClick={() => window.mirage?.launchApp?.(app.id, true).then((r) => r?.message && showToast(r.message))}
-                              style={{ color: 'var(--fg-secondary)' }}
-                              className="px-2 py-1 rounded text-[11px] hover:bg-black/5 dark:hover:bg-white/5 cursor-pointer"
-                            >
-                              启动
-                            </button>
-                          )}
-                          <button
-                            onClick={() => handleToggleApp(app.id)}
-                            style={{
-                              background: enabled ? 'var(--btn-ink-bg)' : 'var(--bg-pill)',
-                              color: enabled ? 'var(--btn-ink-fg)' : 'var(--fg-muted)',
-                            }}
-                            className="px-2 py-0.5 rounded text-[11px] font-medium cursor-pointer transition"
-                          >
-                            {enabled ? '开启' : '暂停'}
-                          </button>
-                        </>
+                      {app.cdpReady ? (
+                        <button
+                          onClick={() => window.mirage?.injectCdp?.(app.id).then((r) => r?.message && showToast(r.message))}
+                          style={{ background: 'var(--bg-pill)', color: 'var(--fg-secondary)' }}
+                          className="px-2.5 py-1 rounded text-[11px] font-medium hover:opacity-80 cursor-pointer"
+                        >
+                          同步
+                        </button>
+                      ) : app.installed ? (
+                        <button
+                          onClick={() => handleConnectApp(app)}
+                          disabled={isConnecting}
+                          style={{ background: 'var(--btn-ink-bg)', color: 'var(--btn-ink-fg)' }}
+                          className="px-2.5 py-1 rounded text-[11px] font-medium hover:opacity-90 disabled:opacity-50 cursor-pointer"
+                          title={app.safeAutoRestart ? '自动重启客户端以挂载底层背景通道' : '启动客户端底层背景通道'}
+                        >
+                          {isConnecting ? '连接中...' : '连接背景'}
+                        </button>
                       ) : (
                         <button
                           onClick={() => handlePickAppExe(app.id, displayName)}
@@ -528,51 +412,47 @@ export default function App() {
 
           <hr style={{ borderColor: 'var(--border-subtle)' }} className="border-0 border-t" />
 
-          {/* Section 3: Clean Visual Wallpaper Gallery */}
+          {/* Section 3: Clean Wallpaper Gallery */}
           <section className="flex flex-col gap-4 pb-4">
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2">
-                <span className="text-[13px] font-semibold">壁纸</span>
+                <span className="text-[13px] font-semibold">背景图库</span>
                 <span style={{ color: 'var(--fg-muted)' }} className="text-xs">
-                  {themes.length}
+                  {Math.max(0, themes.length - 1)}
                 </span>
               </div>
-              <div className="flex items-center gap-2">
-                <button
-                  onClick={() => refreshState(true)}
-                  style={{ color: 'var(--fg-muted)' }}
-                  className="p-1.5 rounded-md hover:bg-black/5 dark:hover:bg-white/5 cursor-pointer"
-                  title="重新扫描壁纸目录"
-                >
-                  <RefreshCw className="w-3.5 h-3.5" />
-                </button>
-                <button
-                  onClick={handlePickMedia}
-                  style={{ background: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
-                  className="px-3 py-1.5 rounded-lg border text-xs font-medium flex items-center gap-1.5 hover:opacity-80 transition cursor-pointer"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                  导入视频或图片
-                </button>
-              </div>
+              <button
+                onClick={handlePickMedia}
+                style={{ background: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}
+                className="px-3 py-1.5 rounded-lg border text-xs font-medium flex items-center gap-1.5 hover:opacity-80 transition cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                导入图片或视频
+              </button>
             </div>
 
             <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-3.5">
               {themes.slice(0, 24).map((t) => {
                 const sel = t.id === activeTheme.id;
+                const isNone = t.kind === 'none';
                 return (
                   <button
                     key={t.id}
                     onClick={() => handleSelectTheme(t)}
                     style={{
-                      borderColor: sel ? 'var(--btn-ink-bg)' : 'transparent',
-                      background: t.canvasBg || '#181816',
+                      borderColor: sel ? 'var(--btn-ink-bg)' : 'var(--border-subtle)',
+                      background: isNone ? 'var(--bg-surface)' : t.canvasBg || '#181816',
                     }}
                     className={`group relative aspect-[16/10] rounded-lg border-2 overflow-hidden text-left cursor-pointer transition ${
                       sel ? 'shadow-sm' : 'opacity-92 hover:opacity-100'
                     }`}
                   >
-                    {t.thumbUrl ? (
+                    {isNone ? (
+                      <div style={{ color: 'var(--fg-muted)' }} className="w-full h-full flex flex-col items-center justify-center gap-1.5 text-xs">
+                        <Ban className="w-4 h-4 opacity-60" />
+                        <span>纯净无背景</span>
+                      </div>
+                    ) : t.thumbUrl ? (
                       <img
                         src={t.thumbUrl}
                         alt={t.title}
@@ -580,29 +460,22 @@ export default function App() {
                         className="w-full h-full object-cover group-hover:scale-[1.03] transition duration-300"
                       />
                     ) : (
-                      <div
-                        style={{
-                          background: `radial-gradient(circle at 32% 32%, ${t.accentHex}44, ${t.canvasBg || '#181816'} 78%)`,
-                        }}
-                        className="w-full h-full flex items-center justify-center"
-                      >
-                        {t.kind === 'video' ? (
-                          <Film className="w-4 h-4 text-white/70" />
-                        ) : (
-                          <Sparkles className="w-4 h-4" style={{ color: t.accentHex }} />
-                        )}
+                      <div className="w-full h-full flex items-center justify-center bg-[#1C1B19]">
+                        <Film className="w-4 h-4 text-white/60" />
                       </div>
                     )}
-                    <div className="absolute inset-x-0 bottom-0 px-2.5 py-2 bg-gradient-to-t from-black/80 via-black/35 to-transparent text-white">
-                      <div className="flex items-center gap-1.5 text-[11px] font-medium truncate">
-                        {t.kind === 'video' ? (
-                          <Film className="w-3 h-3 text-white/75 shrink-0" />
-                        ) : (
-                          <ImageIcon className="w-3 h-3 text-white/75 shrink-0" />
-                        )}
-                        <span className="truncate">{t.title}</span>
+                    {!isNone && (
+                      <div className="absolute inset-x-0 bottom-0 px-2.5 py-2 bg-gradient-to-t from-black/80 via-black/35 to-transparent text-white">
+                        <div className="flex items-center gap-1.5 text-[11px] font-medium truncate">
+                          {t.kind === 'video' ? (
+                            <Film className="w-3 h-3 text-white/75 shrink-0" />
+                          ) : (
+                            <ImageIcon className="w-3 h-3 text-white/75 shrink-0" />
+                          )}
+                          <span className="truncate">{t.title}</span>
+                        </div>
                       </div>
-                    </div>
+                    )}
                   </button>
                 );
               })}
@@ -618,10 +491,7 @@ export default function App() {
           className="absolute inset-4 z-40 rounded-xl border-2 border-dashed flex flex-col items-center justify-center gap-1.5 pointer-events-none opacity-95"
         >
           <Film className="w-6 h-6" style={{ color: 'var(--accent-warm)' }} />
-          <div className="text-sm font-semibold">松开即可设为当前壁纸</div>
-          <div style={{ color: 'var(--fg-muted)' }} className="text-xs">
-            支持 MP4 / WebM / GIF / PNG / JPG
-          </div>
+          <div className="text-sm font-semibold">松开即可设为底层背景</div>
         </div>
       )}
 
